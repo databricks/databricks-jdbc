@@ -66,6 +66,7 @@
     <!-- Dependency Versions -->
     <databricks-jdbc-version>3.4.6</databricks-jdbc-version>
     <arrow.version>18.3.0</arrow.version>
+    <commons-codec.version>1.23.0</commons-codec.version>
     <commons-lang3.version>3.18.0</commons-lang3.version>
     <commons-configuration.version>2.15.0</commons-configuration.version>
     <commons-io.version>2.14.0</commons-io.version>
@@ -109,6 +110,11 @@
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>commons-codec</groupId>
+        <artifactId>commons-codec</artifactId>
+        <version>${commons-codec.version}</version>
+      </dependency>
       <!-- Force safe version of commons-lang3 across all modules (including uber jar)
            to resolve CVE-2025-48924. Without this, assembly-uber resolves the older
            transitive version from commons-configuration2. -->
