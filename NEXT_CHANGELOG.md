@@ -5,6 +5,7 @@
 ### Added
 
 ### Updated
+- Updated bundled Jackson to 2.18.12 to address CVE-2026-110879.
 
 ### Fixed
 
