@@ -5,6 +5,7 @@
 ### Added
 
 ### Updated
+- Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
 - Updated bundled Jackson to 2.18.12 to address CVE-2026-110879.
 
 ### Fixed
