@@ -27,6 +27,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class MetadataSearchPatternTest {
@@ -146,26 +147,65 @@ class MetadataSearchPatternTest {
       value = CommandName.class,
       names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS", "LIST_FUNCTIONS"})
   void leavesSimplePatternsAndResultSetsUntouched(CommandName command) throws SQLException {
-    for (String pattern :
-        new String[] {
-          "plain", "%", "_", "a%b_", "my\\_schema", "a\\_b", "a\\%b", "t😀\\_a", "𠮷野家\\_sales"
-        }) {
-      DatabricksResultSet result =
-          builder.getResultSetWithGivenRowsAndColumns(
-              columns(command),
-              Arrays.asList(row(columns(command), "server-returned")),
-              "metadata-pattern-test",
-              command);
-      stub(command, result);
-      assertSame(result, invoke(command, pattern));
-      verifyPattern(command, pattern);
-      clearInvocations(client);
-      assertFalse(result.isClosed());
-      assertTrue(result.next());
-      assertEquals("server-returned", result.getString(resultName(command)));
-      assertFalse(result.next());
-      result.close();
+    for (String pattern : new String[] {"plain", "%", "_", "a%b_"}) {
+      assertServerResultSetUntouched(command, pattern);
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = CommandName.class,
+      names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS"})
+  void leavesUnwidenedEscapedPatternsAndResultSetsUntouched(CommandName command)
+      throws SQLException {
+    for (String pattern :
+        new String[] {"my\\_schema", "a\\_b", "a\\%b", "t😀\\_a", "𠮷野家\\_sales"}) {
+      assertServerResultSetUntouched(command, pattern);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void filtersUnwidenedFunctionEscapes(boolean filterSchema) throws SQLException {
+    DatabricksResultSet candidates =
+        builder.getResultSetWithGivenRowsAndColumns(
+            FUNCTION_COLUMNS,
+            Arrays.asList(
+                row(FUNCTION_COLUMNS, "a_b"),
+                row(FUNCTION_COLUMNS, "axb"),
+                row(FUNCTION_COLUMNS, "a\\b")),
+            "metadata-pattern-test",
+            CommandName.LIST_FUNCTIONS);
+    stub(CommandName.LIST_FUNCTIONS, candidates);
+    String schemaPattern = filterSchema ? "a\\_b" : "%";
+    String functionPattern = filterSchema ? "%" : "a\\_b";
+    try (ResultSet result = metadata.getFunctions(CATALOG, schemaPattern, functionPattern)) {
+      assertNotSame(candidates, result);
+      assertTrue(result.next());
+      assertEquals("a_b", result.getString("FUNCTION_NAME"));
+      assertFalse(result.next());
+    }
+    verify(client).listFunctions(session, CATALOG, schemaPattern, functionPattern);
+    assertTrue(candidates.isClosed());
+  }
+
+  private void assertServerResultSetUntouched(CommandName command, String pattern)
+      throws SQLException {
+    DatabricksResultSet result =
+        builder.getResultSetWithGivenRowsAndColumns(
+            columns(command),
+            Arrays.asList(row(columns(command), "server-returned")),
+            "metadata-pattern-test",
+            command);
+    stub(command, result);
+    assertSame(result, invoke(command, pattern));
+    verifyPattern(command, pattern);
+    clearInvocations(client);
+    assertFalse(result.isClosed());
+    assertTrue(result.next());
+    assertEquals("server-returned", result.getString(resultName(command)));
+    assertFalse(result.next());
+    result.close();
   }
 
   @ParameterizedTest

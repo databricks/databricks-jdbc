@@ -140,7 +140,13 @@ public class WildcardUtil {
   }
 
   public static Pattern compileJdbcPattern(String pattern) {
-    if (pattern == null || pattern.equals(jdbcPatternToServer(pattern))) {
+    return compileJdbcPattern(pattern, false);
+  }
+
+  public static Pattern compileJdbcPattern(String pattern, boolean filterUnchangedEscapes) {
+    if (pattern == null
+        || (pattern.indexOf('\\') < 0 && pattern.indexOf('\'') < 0)
+        || (!filterUnchangedEscapes && pattern.equals(jdbcPatternToServer(pattern)))) {
       return null;
     }
     StringBuilder regex = new StringBuilder();

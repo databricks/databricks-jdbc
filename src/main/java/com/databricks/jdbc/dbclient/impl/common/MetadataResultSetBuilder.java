@@ -1570,7 +1570,8 @@ public class MetadataResultSetBuilder {
     Pattern[] matchers = new Pattern[patterns.length];
     boolean needsFiltering = false;
     for (int index = 0; index < patterns.length; index++) {
-      matchers[index] = WildcardUtil.compileJdbcPattern(patterns[index]);
+      matchers[index] =
+          WildcardUtil.compileJdbcPattern(patterns[index], command == CommandName.LIST_FUNCTIONS);
       needsFiltering |= matchers[index] != null;
     }
     if (!needsFiltering) {
