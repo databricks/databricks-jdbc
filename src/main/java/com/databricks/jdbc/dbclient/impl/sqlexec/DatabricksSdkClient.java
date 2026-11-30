@@ -7,6 +7,8 @@ import static com.databricks.jdbc.common.EnvironmentVariables.DEFAULT_RESULT_ROW
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.DECIMAL;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.getDecimalTypeString;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.getParameterValueString;
+import static com.databricks.jdbc.common.util.DatabricksTypeUtil.isDecimalWithinBounds;
+import static com.databricks.jdbc.common.util.DatabricksTypeUtil.normalizeDecimal;
 import static com.databricks.jdbc.common.util.SqlStateClassifier.classifyTransientSqlState;
 import static com.databricks.jdbc.dbclient.impl.sqlexec.PathConstants.*;
 
@@ -1007,7 +1009,12 @@ public class DatabricksSdkClient implements IDatabricksClient {
     Object value = parameter.value();
     String typeString = parameter.type().name();
     if (typeString.equals(DECIMAL) && value instanceof BigDecimal) {
-      typeString = getDecimalTypeString((BigDecimal) value);
+      BigDecimal decimalValue = normalizeDecimal((BigDecimal) value, false);
+      typeString = getDecimalTypeString(decimalValue);
+      value =
+          isDecimalWithinBounds(decimalValue)
+              ? decimalValue.toPlainString()
+              : decimalValue.toString();
     }
     return new PositionalStatementParameterListItem()
         .setOrdinal(ordinal)
