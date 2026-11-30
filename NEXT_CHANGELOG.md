@@ -5,6 +5,10 @@
 ### Added
 
 ### Updated
+- Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
+- Updated bundled Commons Codec to 1.23.0 to address CVE-2026-119078.
+- Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
+- Updated bundled Jackson to 2.18.12 to address CVE-2026-110879.
 
 ### Fixed
 

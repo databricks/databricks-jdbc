@@ -66,6 +66,7 @@
     <!-- Dependency Versions -->
     <databricks-jdbc-version>3.4.6</databricks-jdbc-version>
     <arrow.version>18.3.0</arrow.version>
+    <commons-codec.version>1.23.0</commons-codec.version>
     <commons-lang3.version>3.18.0</commons-lang3.version>
     <commons-configuration.version>2.15.0</commons-configuration.version>
     <commons-io.version>2.14.0</commons-io.version>
@@ -75,14 +76,14 @@
     <httpcore5.version>5.4.3</httpcore5.version>
     <thrift.version>0.24.0</thrift.version>
     <slf4j.version>2.0.13</slf4j.version>
-    <jackson.version>2.18.11</jackson.version>
+    <jackson.version>2.18.12</jackson.version>
     <gson.version>2.13.2</gson.version>
     <json.version>20260814</json.version>
-    <google.guava.version>33.7.2-jre</google.guava.version>
+    <google.guava.version>33.8.0-jre</google.guava.version>
     <checkerframework.version>3.41.0</checkerframework.version>
     <google.findbugs.annotations.version>3.0.1</google.findbugs.annotations.version>
     <immutables.value.version>2.9.2</immutables.value.version>
-    <lz4-compression.version>1.11.4</lz4-compression.version>
+    <lz4-compression.version>1.12.1</lz4-compression.version>
     <annotation.version>1.3.5</annotation.version>
     <netty.version>4.2.18.Final</netty.version>
     <grpc.version>1.71.0</grpc.version>
@@ -109,6 +110,11 @@
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>commons-codec</groupId>
+        <artifactId>commons-codec</artifactId>
+        <version>${commons-codec.version}</version>
+      </dependency>
       <!-- Force safe version of commons-lang3 across all modules (including uber jar)
            to resolve CVE-2025-48924. Without this, assembly-uber resolves the older
            transitive version from commons-configuration2. -->
