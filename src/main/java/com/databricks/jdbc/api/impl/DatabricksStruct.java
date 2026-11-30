@@ -7,7 +7,6 @@ import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
-import java.math.BigDecimal;
 import java.sql.*;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -140,10 +139,8 @@ public class DatabricksStruct implements Struct {
       } else if (fieldType.startsWith(DatabricksTypeUtil.VARIANT)) {
         // For VARIANT, preserve JsonNode objects as-is, otherwise convert to string
         convertedAttributes[index] = value;
-      } else if (fieldPlan.decimal) {
-        convertedAttributes[index] = fieldPlan.decimalValue(value);
       } else {
-        convertedAttributes[index] = convertSimpleValue(value, fieldType);
+        convertedAttributes[index] = convertSimpleValue(value, fieldPlan);
       }
       index++;
     }
@@ -155,18 +152,21 @@ public class DatabricksStruct implements Struct {
    * Converts a simple attribute to the specified type.
    *
    * @param value the value to convert
-   * @param type the type to convert the value to
+   * @param plan the type to convert the value to
    * @return the converted value
    */
-  private Object convertSimpleValue(Object value, String type) {
+  private Object convertSimpleValue(Object value, ComplexTypePlan plan) {
+    String type = plan.type;
     if (value == null) {
       return null;
     }
-    if (DatabricksTypeUtil.isGeospatialType(type.toUpperCase(Locale.ROOT))) {
-      return value;
-    }
-
     try {
+      if (plan.decimal) {
+        return plan.decimalValue(value);
+      }
+      if (DatabricksTypeUtil.isGeospatialType(type.toUpperCase(Locale.ROOT))) {
+        return value;
+      }
       switch (type.toUpperCase()) {
         case DatabricksTypeUtil.INT:
           return Integer.parseInt(value.toString());
@@ -178,8 +178,6 @@ public class DatabricksStruct implements Struct {
           return Float.parseFloat(value.toString());
         case DatabricksTypeUtil.DOUBLE:
           return Double.parseDouble(value.toString());
-        case DatabricksTypeUtil.DECIMAL:
-          return new BigDecimal(value.toString());
         case DatabricksTypeUtil.BOOLEAN:
           return Boolean.parseBoolean(value.toString());
         case DatabricksTypeUtil.DATE:

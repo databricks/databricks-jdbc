@@ -750,7 +750,9 @@ public class DatabricksArrayTest {
         new DatabricksArray(
             Arrays.asList("0.0000001", "0.0000000", "-0.0000001", 1e-7, 0.0, 1.5),
             "ARRAY<DECIMAL(20,7)>");
-    String[] expectedValues = {"0.0000001", "0.0000000", "-0.0000001", "0.00000010", "0.0", "1.5"};
+    String[] expectedValues = {
+      "0.0000001", "0.0000000", "-0.0000001", "0.0000001", "0.0000000", "1.5000000"
+    };
     try (java.sql.ResultSet resultSet = decimalArray.getResultSet()) {
       assertEquals("DECIMAL(20,7)", resultSet.getMetaData().getColumnTypeName(2));
       assertEquals(7, resultSet.getMetaData().getScale(2));

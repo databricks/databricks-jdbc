@@ -3,7 +3,10 @@ package com.databricks.jdbc.api.impl;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.databricks.jdbc.common.TelemetryLogLevel;
 import com.databricks.jdbc.exception.DatabricksDriverException;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryHelper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Date;
@@ -14,6 +17,9 @@ import java.util.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -46,6 +52,35 @@ public class DatabricksStructTest {
     metadataParserMock
         .when(() -> MetadataParser.parseStructMetadata(structMetadata))
         .thenReturn(returnTypeMap);
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      value = {
+        "DECIMAL|not-a-decimal",
+        "DECIMAL(10,2)|not-a-decimal",
+        "DECIMAL(10,2)|1E+2147483647"
+      },
+      delimiter = '|')
+  void constructor_ShouldWrapInvalidDecimalConversion(String type, String value) {
+    String message = String.format("Failed to convert value %s to type %s", value, type);
+    try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class)) {
+      DatabricksDriverException exception =
+          assertThrows(
+              DatabricksDriverException.class,
+              () ->
+                  new DatabricksStruct(
+                      Collections.singletonMap("d", value), "STRUCT<d:" + type + ">"));
+
+      assertEquals(message, exception.getMessage());
+      ArgumentCaptor<String> errorName = ArgumentCaptor.forClass(String.class);
+      telemetry.verify(
+          () ->
+              TelemetryHelper.exportFailureLog(
+                  any(), errorName.capture(), eq(message), eq(TelemetryLogLevel.ERROR)));
+      assertEquals("COMPLEX_DATA_TYPE_STRUCT_CONVERSION_ERROR", errorName.getValue());
+      assertEquals(1016, DatabricksDriverErrorCode.valueOf(errorName.getValue()).getCode());
+    }
   }
 
   /** Test the constructor with valid simple types. */
