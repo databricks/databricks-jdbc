@@ -34,6 +34,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
 
   private static final JdbcLogger LOGGER =
       JdbcLoggerFactory.getLogger(DatabricksPreparedStatement.class);
+  private static final int MAX_INTERPOLATED_DECIMAL_DIGITS = 10000;
   private final String sql;
   private DatabricksParameterMetaData databricksParameterMetaData;
   private List<BatchParameterSet> batchParameterSets;
@@ -639,7 +640,8 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
         bd = BigDecimal.ZERO;
       }
       long integerDigits = (long) bd.precision() - bd.scale();
-      if (scaleOrLength < -38 || scaleOrLength > 38 || integerDigits > 38) {
+      if (!interpolateParameters
+          && (scaleOrLength < -38 || scaleOrLength > 38 || integerDigits > 38)) {
         throw new DatabricksSQLException(
             "Invalid DECIMAL/NUMERIC precision or scale for parameter "
                 + parameterIndex
@@ -647,11 +649,22 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
             DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR.name(),
             DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR);
       }
+      if (interpolateParameters
+          && bd.signum() != 0
+          && integerDigits + scaleOrLength > MAX_INTERPOLATED_DECIMAL_DIGITS) {
+        throw new DatabricksSQLException(
+            "Invalid DECIMAL/NUMERIC expansion for parameter "
+                + parameterIndex
+                + "; rounded digits must not exceed "
+                + MAX_INTERPOLATED_DECIMAL_DIGITS,
+            DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR.name(),
+            DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR);
+      }
       bd =
           integerDigits < -(long) scaleOrLength
               ? BigDecimal.ZERO.setScale(scaleOrLength)
               : bd.setScale(scaleOrLength, RoundingMode.HALF_UP);
-      if (!isDecimalWithinBounds(bd)) {
+      if (!interpolateParameters && !isDecimalWithinBounds(bd)) {
         throw new DatabricksSQLException(
             "Invalid DECIMAL/NUMERIC precision or scale for parameter "
                 + parameterIndex

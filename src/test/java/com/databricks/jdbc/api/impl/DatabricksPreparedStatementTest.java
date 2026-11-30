@@ -1086,6 +1086,122 @@ public class DatabricksPreparedStatementTest {
             "SELECT ?", metadata.getParameterBindings()));
   }
 
+  @ParameterizedTest
+  @MethodSource("interpolatedExplicitDecimalBindings")
+  void testInterpolatedExplicitDecimalPreservesRounding(
+      BigDecimal value, int scale, String expectedLiteral, int targetType) throws SQLException {
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(JDBC_URL_WITH_MANY_PARAMETERS, new Properties());
+    DatabricksConnection interpolatedConnection = new DatabricksConnection(context, client);
+    DatabricksPreparedStatement statement =
+        new DatabricksPreparedStatement(interpolatedConnection, "SELECT ?");
+    when(client.executeStatement(
+            eq("SELECT " + expectedLiteral),
+            eq(new Warehouse(WAREHOUSE_ID)),
+            eq(Collections.emptyMap()),
+            eq(StatementType.QUERY),
+            any(IDatabricksSession.class),
+            eq(statement),
+            any()))
+        .thenReturn(resultSet);
+
+    statement.setObject(1, value, targetType, scale);
+    assertSame(resultSet, statement.executeQuery());
+    statement.setObject(1, value, JDBCType.valueOf(targetType), scale);
+    assertSame(resultSet, statement.executeQuery());
+  }
+
+  static Stream<Arguments> interpolatedExplicitDecimalBindings() {
+    return Stream.of(
+            new Object[] {BigDecimal.ONE, -38, "0E+38"},
+            new Object[] {BigDecimal.ZERO, 39, "0E-39"},
+            new Object[] {
+              new BigDecimal("99999999999999999999999999999999999999.5"),
+              0,
+              "100000000000000000000000000000000000000"
+            },
+            new Object[] {BigDecimal.ONE, 39, "1." + String.join("", Collections.nCopies(39, "0"))},
+            new Object[] {BigDecimal.ONE, -39, "0E+39"},
+            new Object[] {new BigDecimal("1E-1000000000"), 2, "0.00"},
+            new Object[] {new BigDecimal("1E+1000000000"), -1000000000, "1E+1000000000"},
+            new Object[] {new BigDecimal("0E+1000000000"), 2, "0.00"},
+            new Object[] {BigDecimal.ONE, Integer.MIN_VALUE, "0E+2147483648"},
+            new Object[] {BigDecimal.ZERO, Integer.MAX_VALUE, "0E-2147483647"},
+            new Object[] {BigDecimal.ZERO, Integer.MIN_VALUE, "0E+2147483648"})
+        .flatMap(
+            binding ->
+                Stream.of(Types.DECIMAL, Types.NUMERIC)
+                    .map(type -> Arguments.of(binding[0], binding[1], binding[2], type)));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {Types.DECIMAL, Types.NUMERIC})
+  void testInterpolatedExplicitDecimalRejectsEnormousExpansion(int targetType) throws SQLException {
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(JDBC_URL_WITH_MANY_PARAMETERS, new Properties());
+    when(connection.getConnectionContext()).thenReturn(context);
+    DatabricksPreparedStatement statement = new DatabricksPreparedStatement(connection, "SELECT ?");
+    statement.setObject(1, BigDecimal.ONE, targetType, 2);
+    DatabricksParameterMetaData metadata =
+        (DatabricksParameterMetaData) statement.getParameterMetaData();
+    Object previousBinding = metadata.getParameterBindings().get(1);
+    for (boolean useJdbcType : new boolean[] {false, true}) {
+      DatabricksSQLException exception =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(2),
+              () ->
+                  assertThrows(
+                      DatabricksSQLException.class,
+                      () -> {
+                        if (useJdbcType) {
+                          statement.setObject(
+                              1, new BigDecimal("1E+1000000000"), JDBCType.valueOf(targetType), 2);
+                        } else {
+                          statement.setObject(1, new BigDecimal("1E+1000000000"), targetType, 2);
+                        }
+                      }));
+      assertEquals("INPUT_VALIDATION_ERROR", exception.getSQLState());
+      assertEquals(1015, exception.getErrorCode());
+      assertTrue(exception.getMessage().contains("parameter 1"));
+      assertSame(previousBinding, metadata.getParameterBindings().get(1));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {Types.DECIMAL, Types.NUMERIC})
+  void testInterpolatedExplicitDecimalExpansionLimit(int targetType) throws SQLException {
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(JDBC_URL_WITH_MANY_PARAMETERS, new Properties());
+    when(connection.getConnectionContext()).thenReturn(context);
+    DatabricksPreparedStatement statement = new DatabricksPreparedStatement(connection, "SELECT ?");
+    DatabricksParameterMetaData metadata =
+        (DatabricksParameterMetaData) statement.getParameterMetaData();
+    for (boolean useJdbcType : new boolean[] {false, true}) {
+      if (useJdbcType) {
+        statement.setObject(1, BigDecimal.ONE, JDBCType.valueOf(targetType), 9999);
+      } else {
+        statement.setObject(1, BigDecimal.ONE, targetType, 9999);
+      }
+      BigDecimal bound = (BigDecimal) metadata.getParameterBindings().get(1).value();
+      assertEquals(10000, bound.precision());
+      assertEquals(9999, bound.scale());
+      DatabricksSQLException exception =
+          assertThrows(
+              DatabricksSQLException.class,
+              () -> {
+                if (useJdbcType) {
+                  statement.setObject(1, BigDecimal.ONE, JDBCType.valueOf(targetType), 10000);
+                } else {
+                  statement.setObject(1, BigDecimal.ONE, targetType, 10000);
+                }
+              });
+      assertEquals("INPUT_VALIDATION_ERROR", exception.getSQLState());
+      assertEquals(1015, exception.getErrorCode());
+      assertTrue(exception.getMessage().contains("parameter 1"));
+      assertSame(bound, metadata.getParameterBindings().get(1).value());
+    }
+  }
+
   @Test
   public void testSetString() throws DatabricksSQLException {
     setupMocks();
