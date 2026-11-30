@@ -2,16 +2,44 @@ package com.databricks.jdbc.api.impl;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.databricks.jdbc.exception.DatabricksParsingException;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.sql.ResultSet;
 import java.sql.Time;
 import java.time.LocalTime;
 import java.util.Collections;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class TimeBotReviewRegressionTest {
+  @ParameterizedTest
+  @ValueSource(strings = {"1", "\"invalid\"", "null", "[]"})
+  void malformedTimeMapEntriesKeepParsingErrors(String entry) {
+    ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    String json = "[{\"key\":\"valid\",\"value\":\"09:15:00\"}," + entry + "]";
+    String metadata = "MAP<STRING,TIME(6)>";
+    assertAll(
+        () -> assertMalformedTimeMap(() -> parser.parseJsonStringToDbMap(json, metadata)),
+        () ->
+            assertMalformedTimeMap(
+                () -> parser.parseJsonStringToDbArray("[" + json + "]", "ARRAY<" + metadata + ">")),
+        () ->
+            assertMalformedTimeMap(
+                () ->
+                    parser.parseJsonStringToDbStruct(
+                        "{\"clocks\":" + json + "}", "STRUCT<clocks:" + metadata + ">")));
+  }
+
+  private static void assertMalformedTimeMap(Executable parse) {
+    DatabricksParsingException exception = assertThrows(DatabricksParsingException.class, parse);
+    assertEquals("Failed to parse JSON map", exception.getMessage());
+    assertEquals(DatabricksDriverErrorCode.JSON_PARSING_ERROR.name(), exception.getSQLState());
+    assertEquals(1032, exception.getErrorCode());
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"put", "putAll", "entrySet", "replace", "compute"})
   void replacingTimeMapValuesWithEqualMillisecondsDropsExactSidecar(String operation)
