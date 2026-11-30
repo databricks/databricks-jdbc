@@ -56,13 +56,9 @@ class MetadataSearchPatternTest {
             new String[] {"a\\\\b", "a%b", "a\\b"},
             new String[] {"a\\\\\\\\b", "a%b", "a\\\\b"},
             new String[] {"a\\\\b%", "a%b%", "a\\b"},
-            new String[] {"a\\_b", "a\\_b", "a_b"},
-            new String[] {"a\\%b", "a\\%b", "a%b"},
             new String[] {"q'uote", "q%uote", "q'uote"},
             new String[] {"x'q_ji_1598", "x%q_ji_1598", "x'q_ji_1598"},
             new String[] {"x'q\\_ji\\_1598", "x%q\\_ji\\_1598", "x'q_ji_1598"},
-            new String[] {"t😀\\_a", "t😀\\_a", "t😀_a"},
-            new String[] {"𠮷野家\\_sales", "𠮷野家\\_sales", "𠮷野家_sales"},
             new String[] {"t\\😀\\_a", "t%😀\\_a", "t\\😀_a"},
             new String[] {"t\\𠮷\\_a", "t%𠮷\\_a", "t\\𠮷_a"})
         .flatMap(
@@ -150,15 +146,24 @@ class MetadataSearchPatternTest {
       value = CommandName.class,
       names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS", "LIST_FUNCTIONS"})
   void leavesSimplePatternsAndResultSetsUntouched(CommandName command) throws SQLException {
-    for (String pattern : new String[] {"plain", "%", "_", "a%b_"}) {
+    for (String pattern :
+        new String[] {
+          "plain", "%", "_", "a%b_", "my\\_schema", "a\\_b", "a\\%b", "t😀\\_a", "𠮷野家\\_sales"
+        }) {
       DatabricksResultSet result =
           builder.getResultSetWithGivenRowsAndColumns(
-              columns(command), new ArrayList<>(), "metadata-pattern-test", command);
+              columns(command),
+              Arrays.asList(row(columns(command), "server-returned")),
+              "metadata-pattern-test",
+              command);
       stub(command, result);
       assertSame(result, invoke(command, pattern));
       verifyPattern(command, pattern);
       clearInvocations(client);
       assertFalse(result.isClosed());
+      assertTrue(result.next());
+      assertEquals("server-returned", result.getString(resultName(command)));
+      assertFalse(result.next());
       result.close();
     }
   }

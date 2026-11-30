@@ -2,6 +2,8 @@ package com.databricks.jdbc.common.util;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
+import java.util.Collections;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -93,10 +95,22 @@ public class WildcardUtilTest {
     assertFalse(WildcardUtil.compileJdbcPattern("a\\b").matcher("ab").matches());
     assertFalse(WildcardUtil.compileJdbcPattern("a\\").matcher("a").matches());
     assertFalse(WildcardUtil.compileJdbcPattern("\\x").matcher("x").matches());
-    assertFalse(WildcardUtil.compileJdbcPattern("a\\_b").matcher("axb").matches());
-    assertFalse(WildcardUtil.compileJdbcPattern("a\\%b").matcher("axyzb").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("a\\_b'").matcher("axb'").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("a\\%b'").matcher("axyzb'").matches());
     assertTrue(WildcardUtil.compileJdbcPattern("a_b'").matcher("axb'").matches());
     assertTrue(WildcardUtil.compileJdbcPattern("a_b'").matcher("a😀b'").matches());
+  }
+
+  @Test
+  void collapsesConsecutivePercentWildcards() {
+    String repeatedPercent = String.join("", Collections.nCopies(20, "%"));
+    java.util.regex.Pattern matcher = WildcardUtil.compileJdbcPattern(repeatedPercent + "\\b");
+    assertEquals(WildcardUtil.compileJdbcPattern("%\\b").pattern(), matcher.pattern());
+    String candidate = String.join("", Collections.nCopies(2048, "a"));
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(1), () -> assertFalse(matcher.matcher(candidate).matches()));
+    assertTrue(WildcardUtil.compileJdbcPattern("%\\%%\\b").matcher("left%right\\b").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("%\\%%\\b").matcher("leftright\\b").matches());
   }
 
   @ParameterizedTest
@@ -105,9 +119,8 @@ public class WildcardUtilTest {
       String pattern, String expectedServerPattern, String matchingName) {
     assertEquals(expectedServerPattern, WildcardUtil.jdbcPatternToServer(pattern));
     java.util.regex.Pattern matcher = WildcardUtil.compileJdbcPattern(pattern);
-    if (matchingName == null) {
+    if (pattern == null || pattern.equals(expectedServerPattern)) {
       assertNull(matcher);
-      assertSame(pattern, WildcardUtil.jdbcPatternToServer(pattern));
     } else {
       assertTrue(matcher.matcher(matchingName).matches());
       assertTrue(matcher.matcher(matchingName.toUpperCase(java.util.Locale.ROOT)).matches());

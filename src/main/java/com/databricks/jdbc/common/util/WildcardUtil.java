@@ -140,7 +140,7 @@ public class WildcardUtil {
   }
 
   public static Pattern compileJdbcPattern(String pattern) {
-    if (pattern == null || (pattern.indexOf('\\') < 0 && pattern.indexOf('\'') < 0)) {
+    if (pattern == null || pattern.equals(jdbcPatternToServer(pattern))) {
       return null;
     }
     StringBuilder regex = new StringBuilder();
@@ -153,7 +153,12 @@ public class WildcardUtil {
               regex.append(Pattern.quote(literal.toString()));
               literal.setLength(0);
             }
-            regex.append(character == '%' ? ".*" : ".");
+            int length = regex.length();
+            boolean followsPercent =
+                length > 1 && regex.charAt(length - 2) == '.' && regex.charAt(length - 1) == '*';
+            if (character != '%' || !followsPercent) {
+              regex.append(character == '%' ? ".*" : ".");
+            }
           } else {
             literal.appendCodePoint(character);
           }
