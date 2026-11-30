@@ -29,7 +29,12 @@ public class WildcardUtilTest {
         Arguments.of("abc\\_", "abc_", "Escape character check 2"),
         Arguments.of("abc\\_def", "abc_def", "Escape character check 3"),
         Arguments.of("abc\\\\", "abc\\\\", "Escape character check 4"),
-        Arguments.of("abc\\\\_", "abc\\\\.", "Escape character check 5"));
+        Arguments.of("abc\\\\_", "abc\\\\.", "Escape character check 5"),
+        Arguments.of("a\\b", "a\\\\b", "Ordinary backslash is literal"),
+        Arguments.of("a\\", "a\\\\", "Trailing backslash is literal"),
+        Arguments.of("\\x", "\\\\x", "Only JDBC wildcards and backslashes are escaped"),
+        Arguments.of("t\\😀\\_a", "t\\\\😀_a", "Preserve literal backslash and code point"),
+        Arguments.of("t\\𠮷\\_a", "t\\\\𠮷_a", "Preserve supplementary code point"));
   }
 
   @ParameterizedTest
@@ -45,25 +50,53 @@ public class WildcardUtilTest {
         Arguments.of(null, null, null),
         Arguments.of("", "", null),
         Arguments.of("plain%_", "plain%_", null),
-        Arguments.of("q'uote", "q_uote", "q'uote"),
-        Arguments.of("x'q_ji_1598", "x_q_ji_1598", "x'q_ji_1598"),
-        Arguments.of("x'q\\_ji\\_1598", "x_q\\_ji\\_1598", "x'q_ji_1598"),
-        Arguments.of("a\\b", "ab", "ab"),
-        Arguments.of("a\\\\b", "a_b", "a\\b"),
-        Arguments.of("a\\\\\\\\b", "a__b", "a\\\\b"),
+        Arguments.of("q'uote", "q%uote", "q'uote"),
+        Arguments.of("o'x", "o%x", "o'x"),
+        Arguments.of("a''b", "a%b", "a''b"),
+        Arguments.of("x'%", "x%", "x'"),
+        Arguments.of("x%'", "x%", "x'"),
+        Arguments.of("a%''%b", "a%b", "a''b"),
+        Arguments.of("a\\%''\\_b", "a\\%%\\_b", "a%''_b"),
+        Arguments.of("x'q_ji_1598", "x%q_ji_1598", "x'q_ji_1598"),
+        Arguments.of("x'q\\_ji\\_1598", "x%q\\_ji\\_1598", "x'q_ji_1598"),
+        Arguments.of("a\\b", "a%b", "a\\b"),
+        Arguments.of("a\\\\b", "a%b", "a\\b"),
+        Arguments.of("a\\\\\\\\b", "a%b", "a\\\\b"),
         Arguments.of("a\\_b", "a\\_b", "a_b"),
         Arguments.of("a\\%b", "a\\%b", "a%b"),
-        Arguments.of("a\\\\\\_b", "a_\\_b", "a\\_b"),
-        Arguments.of("a\\\\_b", "a__b", "a\\xb"),
-        Arguments.of("a\\\\%b", "a_%b", "a\\xyzb"),
-        Arguments.of("a\\\\'b", "a__b", "a\\'b"),
-        Arguments.of("a\\\\[b]", "a__b_", "a\\[b]"),
-        Arguments.of("a\\", "a", "a"),
-        Arguments.of("a\\.", "a_", "a."),
+        Arguments.of("a\\\\\\_b", "a%\\_b", "a\\_b"),
+        Arguments.of("a\\\\_b", "a%_b", "a\\xb"),
+        Arguments.of("a\\\\%b", "a%b", "a\\xyzb"),
+        Arguments.of("a\\\\'b", "a%b", "a\\'b"),
+        Arguments.of("a\\\\[b]", "a%b%", "a\\[b]"),
+        Arguments.of("a\\", "a%", "a\\"),
+        Arguments.of("\\x", "%x", "\\x"),
+        Arguments.of("a\\.", "a%", "a\\."),
         Arguments.of("t😀\\_a", "t😀\\_a", "t😀_a"),
         Arguments.of("𠮷野家\\_sales", "𠮷野家\\_sales", "𠮷野家_sales"),
-        Arguments.of("t\\😀\\_a", "t😀\\_a", "t😀_a"),
-        Arguments.of("t\\𠮷\\_a", "t𠮷\\_a", "t𠮷_a"));
+        Arguments.of("t\\😀\\_a", "t%😀\\_a", "t\\😀_a"),
+        Arguments.of("t\\𠮷\\_a", "t%𠮷\\_a", "t\\𠮷_a"));
+  }
+
+  @Test
+  void wideningDoesNotIntroduceUnderscoresEscapedByTheServer() {
+    for (String pattern :
+        new String[] {"o'x", "a''b", "x'%", "a\\b", "a\\\\b", "a\\_b'", "a\\%b'"}) {
+      String widened = WildcardUtil.jdbcPatternToServer(pattern);
+      assertEquals(widened, widened.replaceAll("(?<!\\\\)_", "\\\\_"));
+      assertFalse(java.util.regex.Pattern.compile("(?<!\\\\)%%").matcher(widened).find());
+    }
+  }
+
+  @Test
+  void literalBackslashesAndEscapedWildcardsDoNotMatchOtherNames() {
+    assertFalse(WildcardUtil.compileJdbcPattern("a\\b").matcher("ab").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("a\\").matcher("a").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("\\x").matcher("x").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("a\\_b").matcher("axb").matches());
+    assertFalse(WildcardUtil.compileJdbcPattern("a\\%b").matcher("axyzb").matches());
+    assertTrue(WildcardUtil.compileJdbcPattern("a_b'").matcher("axb'").matches());
+    assertTrue(WildcardUtil.compileJdbcPattern("a_b'").matcher("a😀b'").matches());
   }
 
   @ParameterizedTest

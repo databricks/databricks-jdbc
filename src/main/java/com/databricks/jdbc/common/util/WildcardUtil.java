@@ -99,37 +99,17 @@ public class WildcardUtil {
       return null;
     }
     StringBuilder builder = new StringBuilder();
-    boolean escapeNext = false; // Flag to check if the next character is escaped
-    for (int i = 0; i < pattern.length(); i++) {
-      char ch = pattern.charAt(i);
-
-      if (ch == '\\') {
-        // Check if it's an escaped backslash
-        if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\\') {
-          builder.append("\\\\");
-          i++; // Skip the next backslash since it's part of the escape sequence
-        } else {
-          escapeNext = !escapeNext; // Toggle escape state for next character
-        }
-      } else if (escapeNext) {
-        // If the current character is escaped, add it directly
-        builder.append(ch);
-        escapeNext = false; // Reset escape state
-      } else {
-        // Handle unescaped wildcards
-        switch (ch) {
-          case '%':
-            builder.append("*");
-            break;
-          case '_':
-            builder.append(".");
-            break;
-          default:
-            builder.append(ch);
-            break;
-        }
-      }
-    }
+    scanJdbcPattern(
+        pattern,
+        (character, wildcard) -> {
+          if (wildcard) {
+            builder.append(character == '%' ? '*' : '.');
+          } else if (character == '\\') {
+            builder.append("\\\\");
+          } else {
+            builder.appendCodePoint(character);
+          }
+        });
     return builder.toString();
   }
 
@@ -138,23 +118,24 @@ public class WildcardUtil {
       return pattern;
     }
     StringBuilder builder = new StringBuilder();
-    for (int index = 0; index < pattern.length(); index++) {
-      char character = pattern.charAt(index);
-      if (character == '\\') {
-        if (++index == pattern.length()) {
-          break;
-        }
-        character = pattern.charAt(index);
-        if (character == '%' || character == '_') {
-          builder.append('\\');
-        }
-      }
-      if ("\\.*+?^$|()[]{}'".indexOf(character) >= 0) {
-        builder.append('_');
-      } else {
-        builder.append(character);
-      }
-    }
+    scanJdbcPattern(
+        pattern,
+        (character, wildcard) -> {
+          if ((wildcard && character == '%')
+              || (!wildcard && "\\.*+?^$|()[]{}'".indexOf(character) >= 0)) {
+            int length = builder.length();
+            if (length == 0
+                || builder.charAt(length - 1) != '%'
+                || (length > 1 && builder.charAt(length - 2) == '\\')) {
+              builder.append('%');
+            }
+          } else {
+            if (!wildcard && (character == '%' || character == '_')) {
+              builder.append('\\');
+            }
+            builder.appendCodePoint(character);
+          }
+        });
     return builder.toString();
   }
 
@@ -164,30 +145,44 @@ public class WildcardUtil {
     }
     StringBuilder regex = new StringBuilder();
     StringBuilder literal = new StringBuilder();
-    for (int index = 0; index < pattern.length(); ) {
-      int character = pattern.codePointAt(index);
-      index += Character.charCount(character);
-      if (character == '\\') {
-        if (index == pattern.length()) {
-          break;
-        }
-        int escaped = pattern.codePointAt(index);
-        index += Character.charCount(escaped);
-        literal.appendCodePoint(escaped);
-      } else if (character == '%' || character == '_') {
-        if (literal.length() > 0) {
-          regex.append(Pattern.quote(literal.toString()));
-          literal.setLength(0);
-        }
-        regex.append(character == '%' ? ".*" : ".");
-      } else {
-        literal.appendCodePoint(character);
-      }
-    }
+    scanJdbcPattern(
+        pattern,
+        (character, wildcard) -> {
+          if (wildcard) {
+            if (literal.length() > 0) {
+              regex.append(Pattern.quote(literal.toString()));
+              literal.setLength(0);
+            }
+            regex.append(character == '%' ? ".*" : ".");
+          } else {
+            literal.appendCodePoint(character);
+          }
+        });
     if (literal.length() > 0) {
       regex.append(Pattern.quote(literal.toString()));
     }
     return Pattern.compile(
         regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
+  }
+
+  private static void scanJdbcPattern(String pattern, JdbcPatternConsumer consumer) {
+    for (int index = 0; index < pattern.length(); ) {
+      int character = pattern.codePointAt(index);
+      index += Character.charCount(character);
+      if (character == '\\' && index < pattern.length()) {
+        int next = pattern.codePointAt(index);
+        if (next == '_' || next == '%' || next == '\\') {
+          consumer.accept(next, false);
+          index += Character.charCount(next);
+          continue;
+        }
+      }
+      consumer.accept(character, character == '%' || character == '_');
+    }
+  }
+
+  @FunctionalInterface
+  private interface JdbcPatternConsumer {
+    void accept(int character, boolean wildcard);
   }
 }

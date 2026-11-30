@@ -12,6 +12,7 @@ import com.databricks.jdbc.common.CommandName;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.IDatabricksMetadataClient;
 import com.databricks.jdbc.dbclient.impl.common.MetadataResultSetBuilder;
+import com.databricks.jdbc.dbclient.impl.sqlexec.CommandBuilder;
 import com.databricks.jdbc.dbclient.impl.sqlexec.DatabricksMetadataQueryClient;
 import com.databricks.jdbc.model.core.ResultColumn;
 import java.sql.ResultSet;
@@ -51,19 +52,19 @@ class MetadataSearchPatternTest {
 
   static Stream<Arguments> escapedPatterns() {
     return Stream.of(
-            new String[] {"a\\b", "ab", "ab"},
-            new String[] {"a\\\\b", "a_b", "a\\b"},
-            new String[] {"a\\\\\\\\b", "a__b", "a\\\\b"},
-            new String[] {"a\\\\b%", "a_b%", "a\\b"},
+            new String[] {"a\\b", "a%b", "a\\b"},
+            new String[] {"a\\\\b", "a%b", "a\\b"},
+            new String[] {"a\\\\\\\\b", "a%b", "a\\\\b"},
+            new String[] {"a\\\\b%", "a%b%", "a\\b"},
             new String[] {"a\\_b", "a\\_b", "a_b"},
             new String[] {"a\\%b", "a\\%b", "a%b"},
-            new String[] {"q'uote", "q_uote", "q'uote"},
-            new String[] {"x'q_ji_1598", "x_q_ji_1598", "x'q_ji_1598"},
-            new String[] {"x'q\\_ji\\_1598", "x_q\\_ji\\_1598", "x'q_ji_1598"},
+            new String[] {"q'uote", "q%uote", "q'uote"},
+            new String[] {"x'q_ji_1598", "x%q_ji_1598", "x'q_ji_1598"},
+            new String[] {"x'q\\_ji\\_1598", "x%q\\_ji\\_1598", "x'q_ji_1598"},
             new String[] {"t😀\\_a", "t😀\\_a", "t😀_a"},
             new String[] {"𠮷野家\\_sales", "𠮷野家\\_sales", "𠮷野家_sales"},
-            new String[] {"t\\😀\\_a", "t😀\\_a", "t😀_a"},
-            new String[] {"t\\𠮷\\_a", "t𠮷\\_a", "t𠮷_a"})
+            new String[] {"t\\😀\\_a", "t%😀\\_a", "t\\😀_a"},
+            new String[] {"t\\𠮷\\_a", "t%𠮷\\_a", "t\\𠮷_a"})
         .flatMap(
             example ->
                 Stream.of(
@@ -98,7 +99,9 @@ class MetadataSearchPatternTest {
             "𠮷野家_sales",
             "𠮷野家xsales",
             "t𠮷_a",
-            "t𠮷xa")) {
+            "t𠮷xa",
+            "t\\😀_a",
+            "t\\𠮷_a")) {
       rows.add(row(columns, name));
     }
     DatabricksResultSet candidates =
@@ -191,13 +194,16 @@ class MetadataSearchPatternTest {
 
   static Stream<Arguments> sqlPatterns() {
     return Stream.of(
-            new String[] {"a\\\\b", "a.b"},
-            new String[] {"a\\\\'b", "a..b"},
-            new String[] {"a\\_b'", "a_b."},
+            new String[] {"a\\b", "a*b"},
+            new String[] {"a\\\\b", "a*b"},
+            new String[] {"a\\\\'b", "a*b"},
+            new String[] {"a''b", "a*b"},
+            new String[] {"x'%", "x*"},
+            new String[] {"a\\_b'", "a_b*"},
             new String[] {"a\\%b", "a%b"},
-            new String[] {"x\\", "x"},
+            new String[] {"x\\", "x*"},
             new String[] {"t😀\\_a", "t😀_a"},
-            new String[] {"o'x_ji_1598", "o.x.ji.1598"})
+            new String[] {"o'x_ji_1598", "o*x.ji.1598"})
         .flatMap(
             example ->
                 Stream.of(
@@ -226,29 +232,61 @@ class MetadataSearchPatternTest {
     try (ResultSet result = invoke(command, pattern)) {
       assertFalse(result.next());
     }
-    String like = " LIKE '" + literal + "'";
-    String expected;
-    switch (command) {
-      case LIST_SCHEMAS:
-        expected = "SHOW SCHEMAS IN \u0060peco\u0060" + like;
-        break;
-      case LIST_TABLES:
-        expected = "SHOW TABLES IN CATALOG \u0060peco\u0060 SCHEMA" + like + like;
-        break;
-      case LIST_COLUMNS:
-        expected =
-            "SHOW COLUMNS IN CATALOG \u0060peco\u0060 SCHEMA" + like + " TABLE" + like + like;
-        break;
-      case LIST_FUNCTIONS:
-        expected = "SHOW FUNCTIONS IN CATALOG \u0060peco\u0060 SCHEMA" + like + like;
-        break;
-      default:
-        throw new AssertionError(command);
-    }
     ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
     verify(transport)
         .executeStatement(sql.capture(), any(), any(), any(), eq(session), any(), any());
-    assertEquals(expected, sql.getValue());
+    assertEquals(expectedSql(command, literal), sql.getValue());
+  }
+
+  static Stream<Arguments> directSqlPatterns() {
+    return Stream.of(
+            new String[] {"a\\b", "a\\\\\\\\b"},
+            new String[] {"a\\\\b", "a\\\\\\\\b"},
+            new String[] {"a\\_b", "a_b"},
+            new String[] {"a\\%b", "a%b"},
+            new String[] {"x\\", "x\\\\\\\\"},
+            new String[] {"\\x", "\\\\\\\\x"},
+            new String[] {"o'x", "o\\'x"},
+            new String[] {"a_b%", "a.b*"},
+            new String[] {"t\\😀\\_a", "t\\\\\\\\😀_a"},
+            new String[] {"t\\𠮷\\_a", "t\\\\\\\\𠮷_a"})
+        .flatMap(
+            example ->
+                Stream.of(
+                        CommandName.LIST_SCHEMAS,
+                        CommandName.LIST_TABLES,
+                        CommandName.LIST_COLUMNS,
+                        CommandName.LIST_FUNCTIONS)
+                    .map(command -> Arguments.of(command, example[0], example[1])));
+  }
+
+  @ParameterizedTest
+  @MethodSource("directSqlPatterns")
+  void preservesServerEscapesInEveryShowPattern(
+      CommandName command, String pattern, String literal) throws SQLException {
+    CommandBuilder commandBuilder =
+        new CommandBuilder(CATALOG, session)
+            .setSchemaPattern(pattern)
+            .setTablePattern(pattern)
+            .setColumnPattern(pattern)
+            .setFunctionPattern(pattern);
+    assertEquals(expectedSql(command, literal), commandBuilder.getSQLString(command));
+  }
+
+  private String expectedSql(CommandName command, String literal) {
+    String like = " LIKE '" + literal + "'";
+    switch (command) {
+      case LIST_SCHEMAS:
+        return "SHOW SCHEMAS IN \u0060peco\u0060" + like;
+      case LIST_TABLES:
+        return "SHOW TABLES IN CATALOG \u0060peco\u0060 SCHEMA" + like + like;
+      case LIST_COLUMNS:
+        return "SHOW COLUMNS IN CATALOG \u0060peco\u0060 SCHEMA" + like + " TABLE" + like + like;
+      case LIST_FUNCTIONS:
+        return "SHOW FUNCTIONS IN CATALOG \u0060peco\u0060 SCHEMA" + like + like;
+      default:
+        throw new AssertionError(command);
+    }
   }
 
   private List<ResultColumn> columns(CommandName command) {
