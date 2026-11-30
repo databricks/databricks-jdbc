@@ -262,8 +262,8 @@ class MetadataSearchPatternTest {
 
   @ParameterizedTest
   @MethodSource("directSqlPatterns")
-  void preservesServerEscapesInEveryShowPattern(
-      CommandName command, String pattern, String literal) throws SQLException {
+  void preservesServerEscapesInEveryShowPattern(CommandName command, String pattern, String literal)
+      throws SQLException {
     CommandBuilder commandBuilder =
         new CommandBuilder(CATALOG, session)
             .setSchemaPattern(pattern)
