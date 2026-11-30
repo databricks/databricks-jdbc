@@ -673,11 +673,18 @@ public class ConfiguratorUtilsTest {
   @Test
   void trustSettingsKeyChangesWhenRevocationSettingIsProvided() {
     IDatabricksConnectionContext omitted = mock(IDatabricksConnectionContext.class);
-    IDatabricksConnectionContext explicit = mock(IDatabricksConnectionContext.class);
-    when(explicit.isPropertyPresent(DatabricksJdbcUrlParams.CHECK_CERTIFICATE_REVOCATION))
+    IDatabricksConnectionContext checkOnly = mock(IDatabricksConnectionContext.class);
+    when(checkOnly.isPropertyPresent(DatabricksJdbcUrlParams.CHECK_CERTIFICATE_REVOCATION))
         .thenReturn(true);
-    assertNotEquals(
-        ConfiguratorUtils.trustSettingsKey(omitted), ConfiguratorUtils.trustSettingsKey(explicit));
+    IDatabricksConnectionContext acceptOnly = mock(IDatabricksConnectionContext.class);
+    when(acceptOnly.isPropertyPresent(DatabricksJdbcUrlParams.CHECK_CERTIFICATE_REVOCATION))
+        .thenReturn(false);
+    when(acceptOnly.isPropertyPresent(
+            DatabricksJdbcUrlParams.ACCEPT_UNDETERMINED_CERTIFICATE_REVOCATION))
+        .thenReturn(true);
+    List<Object> omittedKey = ConfiguratorUtils.trustSettingsKey(omitted);
+    assertNotEquals(omittedKey, ConfiguratorUtils.trustSettingsKey(checkOnly));
+    assertNotEquals(omittedKey, ConfiguratorUtils.trustSettingsKey(acceptOnly));
   }
 
   @Test

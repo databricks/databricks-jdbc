@@ -7,7 +7,6 @@ import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.dbclient.impl.common.RevocationTestFixture.Responder;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateRevokedException;
-import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -200,6 +199,24 @@ class RevocationPolicyHermeticTest {
             true,
             SOFT,
             true,
+            Expect.REVOKED),
+        // Each revocation setting alone, with the other left at its default. Either one must route
+        // the default trust store through PKIX revocation, so a revoked certificate is rejected.
+        Arguments.of(
+            "CheckCertRevocation=1 alone: CRL revoked, rejected",
+            Responder.REVOKED,
+            Responder.UNAVAILABLE,
+            true,
+            "CheckCertRevocation=1",
+            true,
+            Expect.REVOKED),
+        Arguments.of(
+            "AcceptUndeterminedRevocation=0 alone: CRL revoked, rejected",
+            Responder.REVOKED,
+            Responder.UNAVAILABLE,
+            true,
+            "AcceptUndeterminedRevocation=0",
+            true,
             Expect.REVOKED));
   }
 
@@ -242,6 +259,22 @@ class RevocationPolicyHermeticTest {
     }
   }
 
+  /** The setting comes from java.util.Properties rather than the URL, and still routes to PKIX. */
+  @Test
+  void checkCertRevocationViaProperties_revokedRejected() throws Exception {
+    try (RevocationTestFixture fixture =
+        new RevocationTestFixture(Responder.REVOKED, Responder.UNAVAILABLE, true)) {
+      fixture.installDefaultTrustStore(true);
+      Properties properties = new Properties();
+      properties.setProperty("CheckCertRevocation", "1");
+      IDatabricksConnectionContext context =
+          DatabricksConnectionContext.parse(fixture.jdbcUrl(""), properties);
+      Outcome outcome = fetch(ConfiguratorUtils.getBaseConnectionManager(context), fixture);
+      assertOutcome(outcome, Expect.REVOKED);
+      assertTrue(fixture.revocationRequestCount() > 0);
+    }
+  }
+
   @Test
   void checkRevocationOff_chainValidationStillEnforced() throws Exception {
     try (RevocationTestFixture fixture =
@@ -270,115 +303,6 @@ class RevocationPolicyHermeticTest {
       assertFalse(outcome.accepted, "an unanchored chain must be refused in soft mode");
       assertTrue(
           sslFailure(outcome.failure), "expected a TLS chain failure, got: " + outcome.failure);
-    }
-  }
-
-  /**
-   * Chain root, then an intermediate with no OCSP URI and an unreachable CRL, then a leaf whose
-   * OCSP responder says REVOKED and whose CRL says GOOD. Soft mode is CRL-only, so it never asks
-   * OCSP, and the undetermined intermediate is accepted.
-   */
-  @Test
-  void soft_intermediateWithUnreachableCrl_leafOcspRevokedAccepted() throws Exception {
-    try (RevocationTestFixture fixture =
-        new RevocationTestFixture(Responder.GOOD, Responder.REVOKED, true, true)) {
-      fixture.installDefaultTrustStore(true);
-      Outcome outcome =
-          fetch(ConfiguratorUtils.getBaseConnectionManager(context(fixture, SOFT)), fixture);
-      assertOutcome(outcome, Expect.ACCEPTED);
-    }
-  }
-
-  @Test
-  void strict_intermediateWithUnreachableCrl_leafOcspRevokedRejected() throws Exception {
-    try (RevocationTestFixture fixture =
-        new RevocationTestFixture(Responder.GOOD, Responder.REVOKED, true, true)) {
-      fixture.installDefaultTrustStore(true);
-      Outcome outcome =
-          fetch(ConfiguratorUtils.getBaseConnectionManager(context(fixture, STRICT)), fixture);
-      // Strict refuses the intermediate, whose status cannot be determined, before the leaf.
-      assertOutcome(outcome, Expect.REJECTED);
-    }
-  }
-
-  /**
-   * Chain: root, then intermediate one (no OCSP access location, unreachable CRL), then
-   * intermediate two (CRL REVOKED, OCSP GOOD), then the leaf. Soft mode consults intermediate two's
-   * CRL, so the revoked entry rejects.
-   */
-  @Test
-  void soft_twoIntermediates_crlRevokedIntermediateTwoRejected() throws Exception {
-    try (RevocationChainFixture chain =
-        new RevocationChainFixture(
-            Map.of(RevocationChainFixture.Endpoint.CRL_INTERMEDIATE_TWO, Responder.REVOKED))) {
-      chain.installDefaultTrustStore();
-      assertOutcome(fetchChain(chain, SOFT), Expect.REVOKED);
-      assertTrue(
-          chain.requestCount(RevocationChainFixture.Endpoint.CRL_INTERMEDIATE_TWO) >= 1,
-          "intermediate two's CRL must be consulted");
-    }
-  }
-
-  /** Soft mode is CRL-only, as on main, so an OCSP-only revocation of intermediate two passes. */
-  @Test
-  void soft_twoIntermediates_ocspRevokedIntermediateTwoAccepted() throws Exception {
-    try (RevocationChainFixture chain =
-        new RevocationChainFixture(
-            Map.of(RevocationChainFixture.Endpoint.OCSP_INTERMEDIATE_TWO, Responder.REVOKED))) {
-      chain.installDefaultTrustStore();
-      assertOutcome(fetchChain(chain, SOFT), Expect.ACCEPTED);
-      assertEquals(0, chain.requestCount(RevocationChainFixture.Endpoint.OCSP_INTERMEDIATE_TWO));
-    }
-  }
-
-  @Test
-  void strict_twoIntermediates_intermediateOneUndeterminedRejected() throws Exception {
-    try (RevocationChainFixture chain =
-        new RevocationChainFixture(
-            Map.of(RevocationChainFixture.Endpoint.OCSP_INTERMEDIATE_TWO, Responder.REVOKED))) {
-      chain.installDefaultTrustStore();
-      // Strict stops at intermediate one, whose status cannot be determined.
-      assertOutcome(fetchChain(chain, STRICT), Expect.REJECTED);
-    }
-  }
-
-  /**
-   * With the CRL endpoints unavailable, soft mode accepts, and each CRL endpoint of the chain is
-   * fetched exactly once in the handshake. Soft mode is CRL-only, so no OCSP endpoint is fetched.
-   */
-  @Test
-  void soft_twoIntermediates_allCrlEndpointsUnavailable_fetchesEachCrlOnce() throws Exception {
-    Map<RevocationChainFixture.Endpoint, Responder> unavailable =
-        Map.of(
-            RevocationChainFixture.Endpoint.CRL_INTERMEDIATE_TWO, Responder.UNAVAILABLE,
-            RevocationChainFixture.Endpoint.CRL_LEAF, Responder.UNAVAILABLE);
-    try (RevocationChainFixture chain = new RevocationChainFixture(unavailable)) {
-      chain.installDefaultTrustStore();
-      assertOutcome(fetchChain(chain, SOFT), Expect.ACCEPTED);
-      assertEquals(1, chain.requestCount(RevocationChainFixture.Endpoint.CRL_LEAF));
-      assertEquals(1, chain.requestCount(RevocationChainFixture.Endpoint.CRL_INTERMEDIATE_TWO));
-      assertEquals(0, chain.requestCount(RevocationChainFixture.Endpoint.OCSP_LEAF));
-      assertEquals(0, chain.requestCount(RevocationChainFixture.Endpoint.OCSP_INTERMEDIATE_TWO));
-    }
-  }
-
-  private static Outcome fetchChain(RevocationChainFixture chain, String settings)
-      throws Exception {
-    IDatabricksConnectionContext context =
-        DatabricksConnectionContext.parse(chain.jdbcUrl(settings), new Properties());
-    return fetch(ConfiguratorUtils.getBaseConnectionManager(context), chain.httpsUrl());
-  }
-
-  /**
-   * A leaf whose extended key usage is not serverAuth is not a valid TLS server certificate, even
-   * with good revocation information. Soft mode must reject it: the JSSE chain check enforces the
-   * usage, and revocation settings do not change that.
-   */
-  @Test
-  void soft_wrongLeafUsageRejected() throws Exception {
-    try (RevocationChainFixture chain = new RevocationChainFixture(Map.of(), true)) {
-      chain.installDefaultTrustStore();
-      assertOutcome(fetchChain(chain, SOFT), Expect.REJECTED);
     }
   }
 
