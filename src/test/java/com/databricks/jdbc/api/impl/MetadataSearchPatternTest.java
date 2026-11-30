@@ -270,7 +270,10 @@ class MetadataSearchPatternTest {
             .setTablePattern(pattern)
             .setColumnPattern(pattern)
             .setFunctionPattern(pattern);
-    assertEquals(expectedSql(command, literal), commandBuilder.getSQLString(command));
+    assertEquals(
+        expectedSql(command, literal),
+        commandBuilder.getSQLString(
+            com.databricks.jdbc.dbclient.impl.sqlexec.CommandName.valueOf(command.name())));
   }
 
   private String expectedSql(CommandName command, String literal) {
