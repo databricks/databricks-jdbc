@@ -4,9 +4,12 @@
 
 ### Added
 
+- Support TIME decoding and JDBC metadata on Thrift and SEA, including nested TIME values and precision up to nanoseconds.
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
 
 ### Updated
+- Thrift TIME numeric getters now throw instead of returning nanosecond counts. SEA TIME `getObject` returns `java.sql.Time` with `Types.TIME` metadata; use `getObject(column, LocalTime.class)` for exact fractions. `ComplexDataTypeParser.formatComplexTypeString` can throw `DatabricksDriverException` for invalid TIME data.
+- Reduce MAP fetch overhead by reusing parsed metadata across rows.
 - Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
 - Updated bundled Commons Codec to 1.23.0 to address CVE-2026-119078.
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
@@ -27,12 +30,6 @@
 - Bind region-based `ZonedDateTime` values as TIMESTAMP using their offset without the unsupported region suffix; other target types retain their original text.
 - Include zero seconds in whole-minute `OffsetDateTime` and `ZonedDateTime` TIMESTAMP binds so midnight and truncated values round-trip.
 - Escape quotes in non-String values interpolated as DATE or TIMESTAMP parameters.
-- Decode TIME columns and nested TIME values on Thrift and SEA with exact clock text and JDBC TIME metadata. Thrift TIME columns now report Types.TIME and clock values instead of strings containing raw nanosecond counts, so numeric getters no longer return those counts.
-- SEA JSON-inline TIME columns now return `java.sql.Time` instead of `String` from `getObject` and report `Types.TIME` instead of `Types.OTHER`; use `getObject(column, LocalTime.class)` for exact fractions.
-- Report TIME fractional precision up to nanoseconds consistently with exact clock text and Arrow metadata.
-- The legacy `ComplexDataTypeParser.formatComplexTypeString` helper raises `DatabricksDriverException` for invalid TIME data.
-- Reuse parsed MAP metadata across rows and skip TIME classification for non-TIME keys and values.
-- Avoid TIME-sidecar allocation for non-TIME map values, preserve explicit null TIME keys, and retain JSON parsing error codes in the legacy complex-type formatter.
 - Preserve fractional milliseconds in `getTime(column, Calendar)` in JVM time zones ahead of UTC, including when reading TIMESTAMP columns.
 
 ---

@@ -2420,6 +2420,12 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
           ConverterHelper.convertSqlTypeToSpecificJavaType(
               type, columnSqlType, resultSetMetaData.getColumnTypeName(columnIndex), obj);
     } catch (Exception e) {
+      if (columnSqlType == Types.TIME
+          && e instanceof DatabricksSQLException
+          && ((DatabricksSQLException) e).getErrorCode()
+              == DatabricksDriverErrorCode.RESULT_SET_ERROR.getCode()) {
+        throw (DatabricksSQLException) e;
+      }
       String errorMessage =
           String.format(
               "Exception occurred while converting object into corresponding return object type using getObject(int columnIndex, Class<T> type). ErrorMessage: %s",

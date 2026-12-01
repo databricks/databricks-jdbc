@@ -674,7 +674,10 @@ public class ComplexDataTypeParser {
       try {
         Object value;
         if (node.isArray()) {
-          if (node.size() < 5) {
+          if (node.size() < 5
+              || node.get(0).asInt() != 1970
+              || node.get(1).asInt() != 1
+              || node.get(2).asInt() != 1) {
             throw new DateTimeException("Invalid TIME components");
           }
           value = timestampNtzFromComponents(node).toLocalTime();
