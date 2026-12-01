@@ -10,6 +10,7 @@ import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,7 +22,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
   private final Map<K, V> map;
   private final String keyType;
   private final String valueType;
-  private final Map<V, java.time.LocalTime> timeValues = new IdentityHashMap<>();
+  private final Map<V, java.time.LocalTime> timeValues;
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(DatabricksMap.class);
 
   /**
@@ -36,6 +37,10 @@ public class DatabricksMap<K, V> implements Map<K, V> {
       String[] mapMetadata = MetadataParser.parseMapMetadataParts(metadata);
       this.keyType = mapMetadata[0].trim();
       this.valueType = mapMetadata[1].trim();
+      this.timeValues =
+          DatabricksTypeUtil.isTimeType(valueType)
+              ? new IdentityHashMap<>()
+              : Collections.emptyMap();
       this.map = convertMap(map);
     } catch (Exception e) {
       LOGGER.error(e, "Error during map conversion: {}", e.getMessage());
@@ -56,10 +61,14 @@ public class DatabricksMap<K, V> implements Map<K, V> {
     Map<K, V> convertedMap = new LinkedHashMap<>();
     LOGGER.debug("Parsed metadata - Key Type: {}, Value Type: {}", keyType, valueType);
     for (Map.Entry<K, V> entry : originalMap.entrySet()) {
-      K key =
-          DatabricksTypeUtil.isTimeType(keyType)
-              ? (K) TimeConverter.format(entry.getKey())
-              : convertSimpleValue(entry.getKey(), keyType);
+      K key = entry.getKey();
+      if (DatabricksTypeUtil.isTimeType(keyType)) {
+        if (key != null && !"null".equals(key)) {
+          key = (K) TimeConverter.format(key);
+        }
+      } else {
+        key = convertSimpleValue(key, keyType);
+      }
       V value = convertValue(entry.getValue(), valueType);
       convertedMap.put(key, value);
       if (value != null && DatabricksTypeUtil.isTimeType(valueType)) {

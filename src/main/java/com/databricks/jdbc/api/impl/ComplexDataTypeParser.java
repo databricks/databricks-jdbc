@@ -592,8 +592,11 @@ public class ComplexDataTypeParser {
     try {
       return formatComplexTypeStringForResult(jsonString, complexType, typeMetadata);
     } catch (DatabricksParsingException exception) {
-      throw new DatabricksDriverException(
-          "Invalid TIME value", exception, DatabricksDriverErrorCode.RESULT_SET_ERROR);
+      DatabricksDriverErrorCode errorCode =
+          exception.getErrorCode() == DatabricksDriverErrorCode.JSON_PARSING_ERROR.getCode()
+              ? DatabricksDriverErrorCode.JSON_PARSING_ERROR
+              : DatabricksDriverErrorCode.RESULT_SET_ERROR;
+      throw new DatabricksDriverException(exception.getMessage(), exception, errorCode);
     }
   }
 
