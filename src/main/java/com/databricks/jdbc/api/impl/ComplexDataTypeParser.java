@@ -585,6 +585,7 @@ public class ComplexDataTypeParser {
    * @param complexType The type of complex data (MAP, ARRAY, STRUCT)
    * @param typeMetadata The metadata for the type (e.g., {@code MAP<INT,INT>})
    * @return A consistently formatted string representation
+   * @throws DatabricksDriverException if TIME data cannot be parsed
    */
   public String formatComplexTypeString(
       String jsonString, String complexType, String typeMetadata) {
