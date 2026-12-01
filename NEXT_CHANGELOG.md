@@ -31,6 +31,7 @@
 - SEA JSON-inline TIME columns now return `java.sql.Time` instead of `String` from `getObject` and report `Types.TIME` instead of `Types.OTHER`; use `getObject(column, LocalTime.class)` for exact fractions.
 - Report TIME fractional precision up to nanoseconds consistently with exact clock text and Arrow metadata.
 - The legacy `ComplexDataTypeParser.formatComplexTypeString` helper raises `DatabricksDriverException` for invalid TIME data.
+- Reuse parsed MAP metadata across rows and skip TIME classification for non-TIME keys and values.
 - Avoid TIME-sidecar allocation for non-TIME map values, preserve explicit null TIME keys, and retain JSON parsing error codes in the legacy complex-type formatter.
 - Preserve fractional milliseconds in `getTime(column, Calendar)` in JVM time zones ahead of UTC, including when reading TIMESTAMP columns.
 

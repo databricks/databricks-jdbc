@@ -136,6 +136,21 @@ public class MetadataParser {
     }
   }
 
+  static final class MapType {
+    final String keyType;
+    final String valueType;
+    final boolean timeKeys;
+    final boolean timeValues;
+
+    MapType(String metadata) {
+      String[] types = parseMapMetadataParts(metadata);
+      keyType = types[0].trim();
+      valueType = types[1].trim();
+      timeKeys = DatabricksTypeUtil.isTimeType(keyType);
+      timeValues = DatabricksTypeUtil.isTimeType(valueType);
+    }
+  }
+
   /**
    * Parses STRUCT metadata to extract field types.
    *

@@ -22,6 +22,8 @@ public class DatabricksMap<K, V> implements Map<K, V> {
   private final Map<K, V> map;
   private final String keyType;
   private final String valueType;
+  private final boolean timeKeys;
+  private final boolean timeValuesEnabled;
   private final Map<V, java.time.LocalTime> timeValues;
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(DatabricksMap.class);
 
@@ -32,15 +34,25 @@ public class DatabricksMap<K, V> implements Map<K, V> {
    * @param metadata the metadata for type conversion
    */
   public DatabricksMap(Map<K, V> map, String metadata) {
+    this(map, metadata, null);
+  }
+
+  DatabricksMap(Map<K, V> map, String metadata, MetadataParser.MapType mapType) {
     LOGGER.debug("Initializing DatabricksMap with metadata: {}", metadata);
     try {
-      String[] mapMetadata = MetadataParser.parseMapMetadataParts(metadata);
-      this.keyType = mapMetadata[0].trim();
-      this.valueType = mapMetadata[1].trim();
-      this.timeValues =
-          DatabricksTypeUtil.isTimeType(valueType)
-              ? new IdentityHashMap<>()
-              : Collections.emptyMap();
+      if (mapType == null) {
+        String[] mapMetadata = MetadataParser.parseMapMetadataParts(metadata);
+        this.keyType = mapMetadata[0].trim();
+        this.valueType = mapMetadata[1].trim();
+        this.timeKeys = DatabricksTypeUtil.isTimeType(keyType);
+        this.timeValuesEnabled = DatabricksTypeUtil.isTimeType(valueType);
+      } else {
+        this.keyType = mapType.keyType;
+        this.valueType = mapType.valueType;
+        this.timeKeys = mapType.timeKeys;
+        this.timeValuesEnabled = mapType.timeValues;
+      }
+      this.timeValues = timeValuesEnabled ? new IdentityHashMap<>() : Collections.emptyMap();
       this.map = convertMap(map);
     } catch (Exception e) {
       LOGGER.error(e, "Error during map conversion: {}", e.getMessage());
@@ -62,7 +74,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
     LOGGER.debug("Parsed metadata - Key Type: {}, Value Type: {}", keyType, valueType);
     for (Map.Entry<K, V> entry : originalMap.entrySet()) {
       K key = entry.getKey();
-      if (DatabricksTypeUtil.isTimeType(keyType)) {
+      if (timeKeys) {
         if (key != null && !"null".equals(key)) {
           key = (K) TimeConverter.format(key);
         }
@@ -71,7 +83,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
       }
       V value = convertValue(entry.getValue(), valueType);
       convertedMap.put(key, value);
-      if (value != null && DatabricksTypeUtil.isTimeType(valueType)) {
+      if (value != null && timeValuesEnabled) {
         timeValues.put(value, TimeConverter.toLocalTime(entry.getValue()));
       }
       LOGGER.trace("Converted entry - Key: {}, Converted Value: {}", key, value);
@@ -154,7 +166,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
     }
 
     try {
-      if (DatabricksTypeUtil.isTimeType(valueType)) {
+      if ((timeKeys || timeValuesEnabled) && DatabricksTypeUtil.isTimeType(valueType)) {
         return (T) TimeConverter.toSqlTime(value);
       }
       switch (valueType.toUpperCase()) {
@@ -263,16 +275,13 @@ public class DatabricksMap<K, V> implements Map<K, V> {
         first = false;
       }
       Object value = entry.getValue();
-      if (value != null && DatabricksTypeUtil.isTimeType(valueType)) {
+      if (value != null && timeValuesEnabled) {
         java.time.LocalTime exact = timeValues.get(value);
         value =
             TimeConverter.formatOrString(
                 exact != null && TimeConverter.toSqlTime(exact).equals(value) ? exact : value);
       }
-      Object key =
-          DatabricksTypeUtil.isTimeType(keyType)
-              ? TimeConverter.formatOrString(entry.getKey())
-              : entry.getKey();
+      Object key = timeKeys ? TimeConverter.formatOrString(entry.getKey()) : entry.getKey();
       sb.append(JsonUtil.formatComplexValue(key))
           .append(":")
           .append(JsonUtil.formatComplexValue(value));
