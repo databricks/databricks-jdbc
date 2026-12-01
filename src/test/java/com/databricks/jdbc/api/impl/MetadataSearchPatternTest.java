@@ -183,6 +183,38 @@ class MetadataSearchPatternTest {
   @EnumSource(
       value = CommandName.class,
       names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS", "LIST_FUNCTIONS"})
+  void keepsQuotedRegexRawOnNativeThriftAndFiltersSea(CommandName command) throws SQLException {
+    for (DatabricksClientType backend :
+        new DatabricksClientType[] {DatabricksClientType.THRIFT, DatabricksClientType.SEA}) {
+      session.getConnectionContext().setClientType(backend);
+      List<List<Object>> rows = new ArrayList<>();
+      rows.add(row(columns(command), "a.b'"));
+      if (backend == DatabricksClientType.SEA) {
+        rows.add(row(columns(command), "axb'"));
+      }
+      DatabricksResultSet candidates =
+          builder.getResultSetWithGivenRowsAndColumns(
+              columns(command), rows, "metadata-pattern-test", command);
+      stub(command, candidates);
+      try (ResultSet result = invoke(command, "a.b'")) {
+        if (backend == DatabricksClientType.THRIFT) {
+          assertSame(candidates, result);
+        } else {
+          assertNotSame(candidates, result);
+        }
+        assertTrue(result.next());
+        assertEquals("a.b'", result.getString(resultName(command)));
+        assertFalse(result.next());
+      }
+      verifyPattern(command, backend == DatabricksClientType.THRIFT ? "a.b'" : "a%b%");
+      clearInvocations(client);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = CommandName.class,
+      names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS", "LIST_FUNCTIONS"})
   void keepsNativeThriftBackslashWideningWithLiteralQuotes(CommandName command)
       throws SQLException {
     DatabricksResultSet candidates =
