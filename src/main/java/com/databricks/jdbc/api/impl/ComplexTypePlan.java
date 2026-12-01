@@ -54,13 +54,13 @@ final class ComplexTypePlan {
     ComplexTypePlan value = null;
     Map<String, ComplexTypePlan> fields = new LinkedHashMap<>();
     Map<String, String> fieldTypes = Collections.emptyMap();
-    if (type.startsWith("ARRAY<")) {
+    if (type.regionMatches(true, 0, "ARRAY<", 0, "ARRAY<".length())) {
       element = of(MetadataParser.parseArrayMetadata(type));
-    } else if (type.startsWith("MAP<")) {
+    } else if (type.regionMatches(true, 0, "MAP<", 0, "MAP<".length())) {
       String[] types = MetadataParser.parseMapMetadataParts(type);
       key = of(types[0]);
       value = of(types[1]);
-    } else if (type.startsWith("STRUCT<")) {
+    } else if (type.regionMatches(true, 0, "STRUCT<", 0, "STRUCT<".length())) {
       fieldTypes = MetadataParser.parseStructMetadata(type);
       for (Map.Entry<String, String> field : fieldTypes.entrySet()) {
         fields.put(field.getKey(), of(field.getValue()));
@@ -85,7 +85,7 @@ final class ComplexTypePlan {
             || fields.values().stream().anyMatch(plan -> plan.containsDecimal);
     this.containsStruct =
         !fields.isEmpty()
-            || type.startsWith("STRUCT<")
+            || type.regionMatches(true, 0, "STRUCT<", 0, "STRUCT<".length())
             || containsStruct(element)
             || containsStruct(key)
             || containsStruct(value);
