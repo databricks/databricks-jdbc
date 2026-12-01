@@ -640,7 +640,7 @@ public class DatabricksTypeUtil {
     if (close > open && open >= 0) {
       try {
         int parsed = Integer.parseInt(typeText.substring(open + 1, close).trim());
-        if (parsed >= 0 && parsed <= 6) {
+        if (parsed >= 0 && parsed <= 9) {
           scale = parsed;
         }
       } catch (NumberFormatException ignored) {

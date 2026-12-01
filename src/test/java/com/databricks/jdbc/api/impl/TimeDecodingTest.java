@@ -94,6 +94,23 @@ class TimeDecodingTest {
   }
 
   @Test
+  void nanosecondArrowFallbackMetadataMatchesClockText() throws Exception {
+    try (RootAllocator allocator = new RootAllocator();
+        TimeNanoVector vector = new TimeNanoVector("clock", allocator)) {
+      vector.allocateNew(1);
+      vector.setSafe(0, 33300123456789L);
+      String typeText = DatabricksTypeUtil.getArrowTypeText(vector.getField());
+      assertEquals("TIME(9)", typeText);
+      Object decoded =
+          ArrowToJavaObjectConverter.convert(vector, 0, null, typeText, new ColumnInfo());
+      String clockText = new TimeConverter().toString(decoded);
+      assertEquals("09:15:00.123456789", clockText);
+      assertArrayEquals(
+          new int[] {clockText.length(), 9}, DatabricksTypeUtil.getTimePrecisionAndScale(typeText));
+    }
+  }
+
+  @Test
   void resultSetTimeGettersPreservePrecisionAndNulls() throws Exception {
     ColumnInfo column = new ColumnInfo().setName("clock").setTypeText("TIME(6)");
     DatabricksResultSetMetaData metadata =
@@ -138,7 +155,7 @@ class TimeDecodingTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 3, 6})
+  @ValueSource(ints = {0, 3, 6, 7, 8, 9})
   void thriftEmptyAndNonEmptyTimeMetadata(int precision) throws Exception {
     IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
     TTypeDesc type =
@@ -163,6 +180,7 @@ class TimeDecodingTest {
       assertEquals("TIME", metadata.getColumnTypeName(1));
       assertEquals("java.sql.Time", metadata.getColumnClassName(1));
       assertEquals(precision, metadata.getScale(1));
+      assertEquals(precision == 0 ? 8 : 9 + precision, metadata.getPrecision(1));
       assertEquals(precision == 0 ? 8 : 9 + precision, metadata.getColumnDisplaySize(1));
     }
   }
@@ -261,10 +279,12 @@ class TimeDecodingTest {
     assertEquals(exact, JavaTimeConverter.convert(LocalTime.class, Types.TIME, "TIME", exact));
   }
 
-  @Test
-  void seaEmptyTimeMetadata() throws Exception {
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3, 6, 7, 8, 9})
+  void seaEmptyTimeMetadata(int precision) throws Exception {
     IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
-    ColumnInfo column = new ColumnInfo().setName("t").setTypeText("TIME(6)");
+    String typeText = "TIME(" + precision + ")";
+    ColumnInfo column = new ColumnInfo().setName("t").setTypeText(typeText);
     ResultManifest manifest =
         new ResultManifest()
             .setSchema(
@@ -275,9 +295,12 @@ class TimeDecodingTest {
     assertEquals(Types.TIME, metadata.getColumnType(1));
     assertEquals("TIME", metadata.getColumnTypeName(1));
     assertEquals("java.sql.Time", metadata.getColumnClassName(1));
+    assertEquals(precision, metadata.getScale(1));
+    assertEquals(precision == 0 ? 8 : 9 + precision, metadata.getPrecision(1));
+    assertEquals(precision == 0 ? 8 : 9 + precision, metadata.getColumnDisplaySize(1));
     assertEquals(
         Types.TIME,
-        DatabricksTypeUtil.getColumnType(DatabricksTypeUtil.getColumnInfoType("TIME(6)")));
+        DatabricksTypeUtil.getColumnType(DatabricksTypeUtil.getColumnInfoType(typeText)));
   }
 
   @Test
