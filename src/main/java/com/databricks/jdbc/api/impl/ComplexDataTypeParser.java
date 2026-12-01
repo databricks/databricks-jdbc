@@ -683,7 +683,7 @@ public class ComplexDataTypeParser {
     } else if (type.metadata.startsWith(DatabricksTypeUtil.MAP)) {
       if (node.isArray()) {
         for (JsonNode entry : node) {
-          if (!entry.isObject()) {
+          if (!entry.isObject() || !entry.has("key")) {
             throw invalidJson("map", null);
           }
           ((ObjectNode) entry)

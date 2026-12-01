@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class TimeBotReviewRegressionTest {
   @ParameterizedTest
-  @ValueSource(strings = {"1", "\"invalid\"", "null", "[]"})
+  @ValueSource(strings = {"1", "\"invalid\"", "null", "[]", "{\"value\":\"09:15:00\"}"})
   void malformedTimeMapEntriesKeepParsingErrors(String entry) {
     ComplexDataTypeParser parser = new ComplexDataTypeParser();
     String json = "[{\"key\":\"valid\",\"value\":\"09:15:00\"}," + entry + "]";
@@ -38,6 +38,16 @@ class TimeBotReviewRegressionTest {
     assertEquals("Failed to parse JSON map", exception.getMessage());
     assertEquals(DatabricksDriverErrorCode.JSON_PARSING_ERROR.name(), exception.getSQLState());
     assertEquals(1032, exception.getErrorCode());
+  }
+
+  @Test
+  void explicitNullTimeMapKeysRemainValid() throws Exception {
+    DatabricksMap<String, Object> values =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbMap(
+                "[{\"key\":null,\"value\":\"09:15:00.123456\"}]", "MAP<STRING,TIME(6)>");
+    assertInstanceOf(Time.class, values.get("null"));
+    assertEquals("{\"null\":\"09:15:00.123456\"}", values.toString());
   }
 
   @ParameterizedTest
