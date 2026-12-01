@@ -29,7 +29,7 @@
 - Escape quotes in non-String values interpolated as DATE or TIMESTAMP parameters.
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
-- Accept zero-field STRUCT values, including empty and null-only ARRAY/MAP results, with complex datatype support enabled.
+- Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
 
 ---
 *Note: When making changes, please add your change under the appropriate section
