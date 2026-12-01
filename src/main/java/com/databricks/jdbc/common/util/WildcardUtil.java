@@ -114,7 +114,12 @@ public class WildcardUtil {
   }
 
   public static String jdbcPatternToServer(String pattern) {
-    if (pattern == null || (pattern.indexOf('\\') < 0 && pattern.indexOf('\'') < 0)) {
+    return jdbcPatternToServer(pattern, true);
+  }
+
+  public static String jdbcPatternToServer(String pattern, boolean widenQuotes) {
+    if (pattern == null
+        || (pattern.indexOf('\\') < 0 && (!widenQuotes || pattern.indexOf('\'') < 0))) {
       return pattern;
     }
     StringBuilder builder = new StringBuilder();
@@ -122,7 +127,9 @@ public class WildcardUtil {
         pattern,
         (character, wildcard) -> {
           if ((wildcard && character == '%')
-              || (!wildcard && "\\.*+?^$|()[]{}'".indexOf(character) >= 0)) {
+              || (!wildcard
+                  && ("\\.*+?^$|()[]{}".indexOf(character) >= 0
+                      || (widenQuotes && character == '\'')))) {
             int length = builder.length();
             if (length == 0
                 || builder.charAt(length - 1) != '%'
@@ -144,9 +151,14 @@ public class WildcardUtil {
   }
 
   public static Pattern compileJdbcPattern(String pattern, boolean filterUnchangedEscapes) {
+    return compileJdbcPattern(pattern, filterUnchangedEscapes, true);
+  }
+
+  public static Pattern compileJdbcPattern(
+      String pattern, boolean filterUnchangedEscapes, boolean widenQuotes) {
     if (pattern == null
-        || (pattern.indexOf('\\') < 0 && pattern.indexOf('\'') < 0)
-        || (!filterUnchangedEscapes && pattern.equals(jdbcPatternToServer(pattern)))) {
+        || (pattern.indexOf('\\') < 0 && (!widenQuotes || pattern.indexOf('\'') < 0))
+        || (!filterUnchangedEscapes && pattern.equals(jdbcPatternToServer(pattern, widenQuotes)))) {
       return null;
     }
     StringBuilder regex = new StringBuilder();

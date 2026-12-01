@@ -958,8 +958,10 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
             .listTables(
                 session,
                 catalog,
-                WildcardUtil.jdbcPatternToServer(schemaPattern),
-                WildcardUtil.jdbcPatternToServer(tableNamePattern),
+                metadataResultSetBuilder.jdbcPatternToServer(
+                    schemaPattern, CommandName.LIST_TABLES),
+                metadataResultSetBuilder.jdbcPatternToServer(
+                    tableNamePattern, CommandName.LIST_TABLES),
                 types),
         TABLE_COLUMNS,
         CommandName.LIST_TABLES,
@@ -1007,9 +1009,12 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
             .listColumns(
                 session,
                 catalog,
-                WildcardUtil.jdbcPatternToServer(schemaPattern),
-                WildcardUtil.jdbcPatternToServer(tableNamePattern),
-                WildcardUtil.jdbcPatternToServer(columnNamePattern)),
+                metadataResultSetBuilder.jdbcPatternToServer(
+                    schemaPattern, CommandName.LIST_COLUMNS),
+                metadataResultSetBuilder.jdbcPatternToServer(
+                    tableNamePattern, CommandName.LIST_COLUMNS),
+                metadataResultSetBuilder.jdbcPatternToServer(
+                    columnNamePattern, CommandName.LIST_COLUMNS)),
         COLUMN_COLUMNS,
         CommandName.LIST_COLUMNS,
         1,
@@ -1503,7 +1508,11 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
     return metadataResultSetBuilder.filterMetadataPatterns(
         session
             .getDatabricksMetadataClient()
-            .listSchemas(session, catalog, WildcardUtil.jdbcPatternToServer(schemaPattern)),
+            .listSchemas(
+                session,
+                catalog,
+                metadataResultSetBuilder.jdbcPatternToServer(
+                    schemaPattern, CommandName.LIST_SCHEMAS)),
         SCHEMA_COLUMNS,
         CommandName.LIST_SCHEMAS,
         0,
@@ -1551,8 +1560,10 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
               .listFunctions(
                   session,
                   catalog,
-                  WildcardUtil.jdbcPatternToServer(schemaPattern),
-                  WildcardUtil.jdbcPatternToServer(functionNamePattern)),
+                  metadataResultSetBuilder.jdbcPatternToServer(
+                      schemaPattern, CommandName.LIST_FUNCTIONS),
+                  metadataResultSetBuilder.jdbcPatternToServer(
+                      functionNamePattern, CommandName.LIST_FUNCTIONS)),
           FUNCTION_COLUMNS,
           CommandName.LIST_FUNCTIONS,
           1,

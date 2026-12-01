@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionInternal;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.CommandName;
+import com.databricks.jdbc.common.DatabricksClientType;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.IDatabricksMetadataClient;
 import com.databricks.jdbc.dbclient.impl.common.MetadataResultSetBuilder;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -77,6 +80,7 @@ class MetadataSearchPatternTest {
   void honorsJdbcEscapesAndFiltersWildcardCandidates(
       CommandName command, String pattern, String serverPattern, String expected)
       throws SQLException {
+    session.getConnectionContext().setClientType(DatabricksClientType.SEA);
     List<ResultColumn> columns = columns(command);
     List<List<Object>> rows = new ArrayList<>();
     for (String name :
@@ -162,6 +166,81 @@ class MetadataSearchPatternTest {
         new String[] {"my\\_schema", "a\\_b", "a\\%b", "t😀\\_a", "𠮷野家\\_sales"}) {
       assertServerResultSetUntouched(command, pattern);
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = CommandName.class,
+      names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS", "LIST_FUNCTIONS"})
+  void leavesNativeThriftQuotedPatternsAndResultSetsUntouched(CommandName command)
+      throws SQLException {
+    for (String pattern : new String[] {"o'x", "a''b", "x'%", "a.b'"}) {
+      assertServerResultSetUntouched(command, pattern);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = CommandName.class,
+      names = {"LIST_SCHEMAS", "LIST_TABLES", "LIST_COLUMNS", "LIST_FUNCTIONS"})
+  void keepsNativeThriftBackslashWideningWithLiteralQuotes(CommandName command)
+      throws SQLException {
+    DatabricksResultSet candidates =
+        builder.getResultSetWithGivenRowsAndColumns(
+            columns(command),
+            Arrays.asList(row(columns(command), "o'\\b"), row(columns(command), "o'xb")),
+            "metadata-pattern-test",
+            command);
+    stub(command, candidates);
+    try (ResultSet result = invoke(command, "o'\\b")) {
+      assertNotSame(candidates, result);
+      assertTrue(result.next());
+      assertEquals("o'\\b", result.getString(resultName(command)));
+      assertFalse(result.next());
+    }
+    verifyPattern(command, "o'%b");
+  }
+
+  @Test
+  void widensQuotesOnlyForThriftShowFunctionFallback() throws SQLException {
+    Properties properties = new Properties();
+    properties.setProperty("UseThriftClient", "1");
+    properties.setProperty("EnableShowCommandForGetFunctions", "1");
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(WAREHOUSE_JDBC_URL, properties);
+    MetadataResultSetBuilder fallbackBuilder = new MetadataResultSetBuilder(context);
+    assertEquals("o%x", fallbackBuilder.jdbcPatternToServer("o'x", CommandName.LIST_FUNCTIONS));
+    assertEquals("o'x", fallbackBuilder.jdbcPatternToServer("o'x", CommandName.LIST_TABLES));
+    DatabricksResultSet candidates =
+        fallbackBuilder.getResultSetWithGivenRowsAndColumns(
+            FUNCTION_COLUMNS,
+            Arrays.asList(row(FUNCTION_COLUMNS, "o'x"), row(FUNCTION_COLUMNS, "oax")),
+            "metadata-pattern-test",
+            CommandName.LIST_FUNCTIONS);
+    try (ResultSet result =
+        fallbackBuilder.filterMetadataPatterns(
+            candidates, FUNCTION_COLUMNS, CommandName.LIST_FUNCTIONS, 1, "o'x", "o'x")) {
+      assertTrue(result.next());
+      assertEquals("o'x", result.getString("FUNCTION_NAME"));
+      assertFalse(result.next());
+    }
+  }
+
+  @Test
+  void preservesExactNativeThriftSchemaForGetTables() throws SQLException {
+    DatabricksResultSet candidates =
+        builder.getResultSetWithGivenRowsAndColumns(
+            TABLE_COLUMNS,
+            Arrays.asList(row(TABLE_COLUMNS, "o'x")),
+            "metadata-pattern-test",
+            CommandName.LIST_TABLES);
+    stub(CommandName.LIST_TABLES, candidates);
+    try (ResultSet result = metadata.getTables(CATALOG, "o'x", "%", null)) {
+      assertSame(candidates, result);
+      assertTrue(result.next());
+      assertEquals("o'x", result.getString("TABLE_SCHEM"));
+    }
+    verify(client).listTables(session, CATALOG, "o'x", "%", null);
   }
 
   @ParameterizedTest
@@ -263,6 +342,7 @@ class MetadataSearchPatternTest {
   @MethodSource("sqlPatterns")
   void emitsSqlThroughRealMetadataQueryClient(CommandName command, String pattern, String literal)
       throws SQLException {
+    session.getConnectionContext().setClientType(DatabricksClientType.SEA);
     IDatabricksClient transport = mock(IDatabricksClient.class);
     com.databricks.jdbc.api.internal.IDatabricksConnectionContext context =
         session.getConnectionContext();

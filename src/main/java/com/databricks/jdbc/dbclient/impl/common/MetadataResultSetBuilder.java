@@ -15,6 +15,7 @@ import com.databricks.jdbc.api.impl.DatabricksResultSetMetaData;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.CommandName;
+import com.databricks.jdbc.common.DatabricksClientType;
 import com.databricks.jdbc.common.Nullable;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.WildcardUtil;
@@ -1560,6 +1561,16 @@ public class MetadataResultSetBuilder {
         CommandName.LIST_SCHEMAS);
   }
 
+  public String jdbcPatternToServer(String pattern, CommandName command) {
+    return WildcardUtil.jdbcPatternToServer(pattern, usesSqlPatterns(command));
+  }
+
+  private boolean usesSqlPatterns(CommandName command) {
+    return ctx == null
+        || ctx.getClientType() != DatabricksClientType.THRIFT
+        || (command == CommandName.LIST_FUNCTIONS && ctx.enableShowCommandsForGetFunctions());
+  }
+
   public DatabricksResultSet filterMetadataPatterns(
       DatabricksResultSet resultSet,
       List<ResultColumn> columns,
@@ -1571,7 +1582,8 @@ public class MetadataResultSetBuilder {
     boolean needsFiltering = false;
     for (int index = 0; index < patterns.length; index++) {
       matchers[index] =
-          WildcardUtil.compileJdbcPattern(patterns[index], command == CommandName.LIST_FUNCTIONS);
+          WildcardUtil.compileJdbcPattern(
+              patterns[index], command == CommandName.LIST_FUNCTIONS, usesSqlPatterns(command));
       needsFiltering |= matchers[index] != null;
     }
     if (!needsFiltering) {
