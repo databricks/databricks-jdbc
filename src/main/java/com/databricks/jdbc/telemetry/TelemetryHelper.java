@@ -148,6 +148,10 @@ public class TelemetryHelper {
       String statementId,
       Long chunkIndex,
       TelemetryLogLevel logLevel) {
+    TelemetryClientFactory factory = TelemetryClientFactory.getInstance();
+    if (factory.isConnectionClosed(connectionContext)) {
+      return;
+    }
     DriverErrorInfo errorInfo =
         new DriverErrorInfo().setErrorName(errorName).setStackTrace(errorMessage);
     StatementTelemetryDetails telemetryDetails;
@@ -156,6 +160,10 @@ public class TelemetryHelper {
     } else {
       TelemetryCollector collector =
           TelemetryCollectorManager.getInstance().getOrCreateCollector(connectionContext);
+      if (factory.isConnectionClosed(connectionContext)) {
+        TelemetryCollectorManager.getInstance().removeCollector(connectionContext);
+        return;
+      }
       telemetryDetails = collector.getOrCreateTelemetryDetails(statementId);
     }
     exportTelemetryEvent(connectionContext, telemetryDetails, errorInfo, chunkIndex, logLevel);

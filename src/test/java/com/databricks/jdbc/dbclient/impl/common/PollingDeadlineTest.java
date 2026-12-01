@@ -41,6 +41,31 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class PollingDeadlineTest {
   @Test
+  void failedWorkerCreationDisarmsQueuedDeadline() throws Exception {
+    OutOfMemoryError unavailable = new OutOfMemoryError("simulated timer thread exhaustion");
+    ScheduledThreadPoolExecutor executor =
+        new ScheduledThreadPoolExecutor(
+            1,
+            task -> {
+              throw unavailable;
+            });
+    try {
+      assertSame(
+          unavailable,
+          assertThrows(OutOfMemoryError.class, () -> new PollingDeadline(0, executor)));
+      assertEquals(1, executor.getQueue().size(), "The failed schedule left its task queued");
+      executor.setThreadFactory(Executors.defaultThreadFactory());
+      executor.prestartCoreThread();
+      executor.shutdown();
+      assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+      assertFalse(Thread.currentThread().isInterrupted());
+    } finally {
+      executor.shutdownNow();
+      Thread.interrupted();
+    }
+  }
+
+  @Test
   void failedTimerSchedulingPreservesCurrentScope() throws Exception {
     ScheduledThreadPoolExecutor executor = mock(ScheduledThreadPoolExecutor.class);
     OutOfMemoryError unavailable = new OutOfMemoryError("simulated timer thread exhaustion");

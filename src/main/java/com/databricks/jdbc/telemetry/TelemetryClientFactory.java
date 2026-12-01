@@ -82,6 +82,12 @@ public class TelemetryClientFactory {
     return INSTANCE;
   }
 
+  public boolean isConnectionClosed(IDatabricksConnectionContext connectionContext) {
+    return connectionContext != null
+        && connectionContext.getConnectionUuid() != null
+        && closedConnectionUuids.contains(connectionContext.getConnectionUuid());
+  }
+
   public ITelemetryClient getTelemetryClient(IDatabricksConnectionContext connectionContext) {
     // Reject closed connections to prevent re-creation of orphaned TelemetryClients (issue #1325).
     String uuid = connectionContext.getConnectionUuid();

@@ -41,8 +41,28 @@ public final class PollingDeadline implements AutoCloseable {
   }
 
   PollingDeadline(long remainingMillis, ScheduledThreadPoolExecutor executor) {
-    timer = executor.schedule(this::expire, remainingMillis, TimeUnit.MILLISECONDS);
-    CURRENT.set(this);
+    ScheduledFuture<?> scheduled = null;
+    try {
+      scheduled = executor.schedule(this::expire, remainingMillis, TimeUnit.MILLISECONDS);
+      CURRENT.set(this);
+    } catch (Throwable failure) {
+      synchronized (this) {
+        closed = true;
+      }
+      if (scheduled != null) {
+        try {
+          try {
+            scheduled.cancel(false);
+          } finally {
+            executor.getQueue().remove(scheduled);
+          }
+        } catch (Throwable cleanupFailure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      throw failure;
+    }
+    timer = scheduled;
   }
 
   public static boolean isCurrentExpired() {

@@ -9,6 +9,7 @@ import com.databricks.jdbc.exception.DatabricksTimeoutException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryClientFactory;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
@@ -200,6 +201,10 @@ public class TimeoutHandler {
     StatementType statementType = DatabricksThreadContextHolder.getStatementType();
     Runnable cancel =
         () -> {
+          if (TelemetryClientFactory.getInstance().isConnectionClosed(connectionContext)) {
+            LOGGER.debug("Skipping timeout action for closed connection: {}", operationDescription);
+            return;
+          }
           IDatabricksConnectionContext previousContext =
               DatabricksThreadContextHolder.getConnectionContext();
           String previousStatement = DatabricksThreadContextHolder.getStatementId();
