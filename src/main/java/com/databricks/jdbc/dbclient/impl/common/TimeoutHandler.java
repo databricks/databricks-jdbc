@@ -18,18 +18,21 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
 /** Utility class to handle statement execution timeouts. */
 public class TimeoutHandler {
 
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(TimeoutHandler.class);
   private static final long STATUS_GRACE_MILLIS = TimeUnit.SECONDS.toMillis(5);
+  // Cap slow-cancel overhead at eight workers; overflow uses application threads.
+  private static final int MAX_CANCELLATION_THREADS = 8;
   private static final ThreadPoolExecutor CANCELLATIONS = createCancellationExecutor(30);
 
   static ThreadPoolExecutor createCancellationExecutor(long keepAliveSeconds) {
     return new ThreadPoolExecutor(
         0,
-        Integer.MAX_VALUE,
+        MAX_CANCELLATION_THREADS,
         keepAliveSeconds,
         TimeUnit.SECONDS,
         new SynchronousQueue<>(),
@@ -41,7 +44,8 @@ public class TimeoutHandler {
         });
   }
 
-  private final long startTimeMillis;
+  private final long startTimeNanos;
+  private final LongSupplier nanoTime;
   private final int timeoutSeconds;
   private final String operationDescription;
   private final IDatabricksConnectionContext connectionContext;
@@ -95,7 +99,26 @@ public class TimeoutHandler {
       DatabricksDriverErrorCode internalErrorCode,
       IDatabricksConnectionContext connectionContext,
       Executor cancellationExecutor) {
-    this.startTimeMillis = System.currentTimeMillis();
+    this(
+        timeoutSeconds,
+        operationDescription,
+        onTimeoutAction,
+        internalErrorCode,
+        connectionContext,
+        cancellationExecutor,
+        System::nanoTime);
+  }
+
+  TimeoutHandler(
+      int timeoutSeconds,
+      String operationDescription,
+      Runnable onTimeoutAction,
+      DatabricksDriverErrorCode internalErrorCode,
+      IDatabricksConnectionContext connectionContext,
+      Executor cancellationExecutor,
+      LongSupplier nanoTime) {
+    this.nanoTime = nanoTime;
+    this.startTimeNanos = nanoTime.getAsLong();
     this.timeoutSeconds = timeoutSeconds;
     this.operationDescription = operationDescription;
     this.onTimeoutAction = onTimeoutAction;
@@ -173,7 +196,7 @@ public class TimeoutHandler {
 
   private long remainingMillis() {
     return TimeUnit.SECONDS.toMillis(timeoutSeconds)
-        - (System.currentTimeMillis() - startTimeMillis);
+        - TimeUnit.NANOSECONDS.toMillis(nanoTime.getAsLong() - startTimeNanos);
   }
 
   private DatabricksTimeoutException timeoutException(Throwable cause) {

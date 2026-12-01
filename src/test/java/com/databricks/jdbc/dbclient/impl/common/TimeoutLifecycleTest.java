@@ -75,7 +75,7 @@ public class TimeoutLifecycleTest {
       assertEquals(30L, shared.getKeepAliveTime(TimeUnit.SECONDS));
       ThreadPoolExecutor executor = TimeoutHandler.createCancellationExecutor(1);
       assertEquals(0, executor.getCorePoolSize());
-      assertEquals(Integer.MAX_VALUE, executor.getMaximumPoolSize());
+      assertEquals(8, executor.getMaximumPoolSize());
       assertTrue(executor.getQueue() instanceof SynchronousQueue);
       assertEquals(1L, executor.getKeepAliveTime(TimeUnit.SECONDS));
       assertEquals(0, executor.getPoolSize());
@@ -108,7 +108,7 @@ public class TimeoutLifecycleTest {
               new Properties());
       AtomicInteger callbacks = new AtomicInteger();
       AtomicReference<Thread> worker = new AtomicReference<>();
-      Field start = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+      Field start = TimeoutHandler.class.getDeclaredField("startTimeNanos");
       start.setAccessible(true);
       for (int index = 0; index < 10; index++) {
         TimeoutHandler handler =
@@ -125,7 +125,7 @@ public class TimeoutLifecycleTest {
                 DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT,
                 context,
                 executor);
-        start.setLong(handler, System.currentTimeMillis() - TimeUnit.SECONDS.toMillis(2));
+        start.setLong(handler, System.nanoTime() - TimeUnit.SECONDS.toNanos(2));
         try {
           handler.checkTimeout();
           fail("Expected SQLTimeoutException");

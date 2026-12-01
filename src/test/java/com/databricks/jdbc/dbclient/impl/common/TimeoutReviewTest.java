@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThreadContextHolder;
 import com.databricks.jdbc.common.util.DriverUtil;
 import com.databricks.jdbc.exception.DatabricksTimeoutException;
@@ -28,14 +29,23 @@ class TimeoutReviewTest {
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch completed = new CountDownLatch(100);
     ExecutorService callers = Executors.newFixedThreadPool(100);
+    ThreadPoolExecutor cancellations = TimeoutHandler.createCancellationExecutor(1);
+    AtomicInteger inline = new AtomicInteger();
+    AtomicInteger background = new AtomicInteger();
     CyclicBarrier barrier = new CyclicBarrier(100);
     List<Future<?>> results = new ArrayList<>();
     try {
       for (int index = 0; index < 100; index++) {
+        AtomicReference<Thread> caller = new AtomicReference<>();
         TimeoutHandler handler =
             expired(
                 context,
                 () -> {
+                  if (Thread.currentThread() == caller.get()) {
+                    inline.incrementAndGet();
+                  } else {
+                    background.incrementAndGet();
+                  }
                   started.countDown();
                   try {
                     release.await(10, TimeUnit.SECONDS);
@@ -44,16 +54,22 @@ class TimeoutReviewTest {
                   } finally {
                     completed.countDown();
                   }
-                });
+                },
+                cancellations);
         results.add(
             callers.submit(
                 () -> {
+                  caller.set(Thread.currentThread());
                   barrier.await(10, TimeUnit.SECONDS);
                   assertThrows(DatabricksTimeoutException.class, handler::checkTimeout);
                   return null;
                 }));
       }
       assertTrue(started.await(10, TimeUnit.SECONDS));
+      assertEquals(8, cancellations.getMaximumPoolSize());
+      assertEquals(8, cancellations.getLargestPoolSize());
+      assertEquals(8, background.get());
+      assertEquals(92, inline.get(), "Saturated cancellation workers must fall back to callers");
       release.countDown();
       for (Future<?> result : results) {
         result.get(10, TimeUnit.SECONDS);
@@ -62,6 +78,9 @@ class TimeoutReviewTest {
     } finally {
       release.countDown();
       callers.shutdownNow();
+      cancellations.shutdownNow();
+      assertTrue(callers.awaitTermination(5, TimeUnit.SECONDS));
+      assertTrue(cancellations.awaitTermination(5, TimeUnit.SECONDS));
     }
   }
 
@@ -71,32 +90,58 @@ class TimeoutReviewTest {
       throws Exception {
     Thread caller = Thread.currentThread();
     AtomicInteger completed = new AtomicInteger();
+    AtomicInteger rejections = new AtomicInteger();
     try (PollingDeadline deadline = new PollingDeadline(50)) {
       assertThrows(InterruptedException.class, () -> Thread.sleep(10000));
     }
     assertFalse(Thread.currentThread().isInterrupted());
-    TimeoutHandler handler = expired(null, null);
-    handler.awaitCancellation(
-        () -> {
-          assertSame(caller, Thread.currentThread());
-          assertFalse(Thread.currentThread().isInterrupted());
-          try (PollingDeadline deadline = new PollingDeadline(TimeUnit.SECONDS.toMillis(30))) {
-            try {
-              Thread.sleep(100);
-              completed.incrementAndGet();
-            } catch (InterruptedException failure) {
-              throw new AssertionError("Cancel backoff was interrupted", failure);
-            }
-          }
-        },
-        task -> {
-          if (outOfMemory) {
-            throw new OutOfMemoryError("simulated native thread exhaustion");
-          }
-          throw new RejectedExecutionException("simulated executor rejection");
-        });
-    assertEquals(1, completed.get());
-    assertFalse(Thread.currentThread().isInterrupted());
+    IDatabricksConnectionContext previous = context();
+    IDatabricksConnectionContext cancelling = context();
+    DatabricksThreadContextHolder.setConnectionContext(previous);
+    DatabricksThreadContextHolder.setStatementId("caller-statement");
+    DatabricksThreadContextHolder.setSessionId("caller-session");
+    DatabricksThreadContextHolder.setStatementType(StatementType.QUERY);
+    DatabricksThreadContextHolder.setRetryCount(7);
+    try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class)) {
+      TimeoutHandler handler =
+          expired(
+              cancelling,
+              () -> {
+                assertSame(caller, Thread.currentThread());
+                assertFalse(Thread.currentThread().isInterrupted());
+                assertSame(cancelling, DatabricksThreadContextHolder.getConnectionContext());
+                assertEquals("caller-statement", DatabricksThreadContextHolder.getStatementId());
+                assertEquals("caller-session", DatabricksThreadContextHolder.getSessionId());
+                assertEquals(StatementType.QUERY, DatabricksThreadContextHolder.getStatementType());
+                DatabricksThreadContextHolder.setConnectionContext(null);
+                DatabricksThreadContextHolder.setStatementId("cancel-statement");
+                DatabricksThreadContextHolder.setSessionId("cancel-session");
+                DatabricksThreadContextHolder.setStatementType(StatementType.METADATA);
+                DatabricksThreadContextHolder.setRetryCount(99);
+                completed.incrementAndGet();
+                throw new IllegalStateException("cancel failed after changing context");
+              },
+              task -> {
+                rejections.incrementAndGet();
+                if (outOfMemory) {
+                  throw new OutOfMemoryError("simulated native thread exhaustion");
+                }
+                throw new RejectedExecutionException("simulated executor rejection");
+              });
+      assertThrows(DatabricksTimeoutException.class, handler::checkTimeout);
+      assertEquals(1, completed.get());
+      assertEquals(1, rejections.get());
+      assertAll(
+          () -> assertSame(previous, DatabricksThreadContextHolder.getConnectionContext()),
+          () -> assertEquals("caller-statement", DatabricksThreadContextHolder.getStatementId()),
+          () -> assertEquals("caller-session", DatabricksThreadContextHolder.getSessionId()),
+          () -> assertEquals(StatementType.QUERY, DatabricksThreadContextHolder.getStatementType()),
+          () -> assertEquals(7, DatabricksThreadContextHolder.getRetryCount()));
+      assertFalse(Thread.currentThread().isInterrupted());
+    } finally {
+      DatabricksThreadContextHolder.clearAllContext();
+      DatabricksThreadContextHolder.setSessionId(null);
+    }
   }
 
   @Test
@@ -206,7 +251,7 @@ class TimeoutReviewTest {
   void terminalPollWithinGraceIsAcceptedButNoNewPollStarts() throws Exception {
     TimeoutHandler handler =
         new TimeoutHandler(1, "grace", null, DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT);
-    setStart(handler, System.currentTimeMillis() - 800);
+    setStart(handler, System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(800));
     assertEquals(
         "terminal",
         handler.executeWithTimeout(
@@ -223,7 +268,7 @@ class TimeoutReviewTest {
   @Test
   void deadlineUsesMillisecondsWithoutWholeSecondRounding() throws Exception {
     TimeoutHandler handler = expired(null, null);
-    setStart(handler, System.currentTimeMillis() - 1300);
+    setStart(handler, System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(1300));
     assertThrows(DatabricksTimeoutException.class, handler::checkTimeout);
   }
 
@@ -239,7 +284,7 @@ class TimeoutReviewTest {
     TimeoutHandler handler =
         new TimeoutHandler(
             1, "grace failure", cancel, DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT);
-    setStart(handler, System.currentTimeMillis() - 800);
+    setStart(handler, System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(800));
     Exception observed =
         assertThrows(
             Exception.class,
@@ -371,13 +416,27 @@ class TimeoutReviewTest {
             cancel,
             DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT,
             context);
-    setStart(handler, System.currentTimeMillis() - 2000);
+    setStart(handler, System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(2000));
     return handler;
   }
 
-  private void setStart(TimeoutHandler handler, long millis) throws Exception {
-    Field start = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+  private TimeoutHandler expired(
+      IDatabricksConnectionContext context, Runnable cancel, Executor executor) throws Exception {
+    TimeoutHandler handler =
+        new TimeoutHandler(
+            1,
+            "Statement ID: test-statement",
+            cancel,
+            DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT,
+            context,
+            executor);
+    setStart(handler, System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(2000));
+    return handler;
+  }
+
+  private void setStart(TimeoutHandler handler, long nanos) throws Exception {
+    Field start = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     start.setAccessible(true);
-    start.setLong(handler, millis);
+    start.setLong(handler, nanos);
   }
 }

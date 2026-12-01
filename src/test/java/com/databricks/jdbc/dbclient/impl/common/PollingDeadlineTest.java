@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -272,11 +273,22 @@ class PollingDeadlineTest {
   }
 
   @Test
-  void completedPollDoesNotInterruptLaterWork() throws Exception {
-    TimeoutHandler handler = handler(1, null);
-    assertEquals("ok", handler.executeWithTimeout(() -> "ok"));
-    Thread.sleep(1200);
-    assertFalse(Thread.currentThread().isInterrupted());
+  void closeCancelsAndRemovesScheduledDeadline() {
+    ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1);
+    executor.setRemoveOnCancelPolicy(true);
+    try {
+      ScheduledFuture<?> scheduled;
+      try (PollingDeadline deadline = new PollingDeadline(6000, executor)) {
+        scheduled = (ScheduledFuture<?>) executor.getQueue().peek();
+        assertNotNull(scheduled);
+        assertFalse(scheduled.isCancelled());
+      }
+      assertTrue(scheduled.isCancelled());
+      assertTrue(executor.getQueue().isEmpty());
+      assertFalse(Thread.currentThread().isInterrupted());
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   @Test

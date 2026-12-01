@@ -66,11 +66,11 @@ class TimeoutHandlerTest {
             mockTimeoutAction,
             DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT);
 
-    // Manipulate the startTimeMillis to simulate elapsed time
-    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+    // Manipulate the startTimeNanos to simulate elapsed time
+    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     startTimeField.setAccessible(true);
-    long currentTime = System.currentTimeMillis();
-    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toMillis(3)); // 3 seconds ago
+    long currentTime = System.nanoTime();
+    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toNanos(3)); // 3 seconds ago
 
     // This should throw a DatabricksTimeoutException
     DatabricksTimeoutException exception =
@@ -97,11 +97,11 @@ class TimeoutHandlerTest {
             mockTimeoutAction,
             DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT);
 
-    // Manipulate the startTimeMillis to simulate elapsed time
-    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+    // Manipulate the startTimeNanos to simulate elapsed time
+    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     startTimeField.setAccessible(true);
-    long currentTime = System.currentTimeMillis();
-    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toMillis(3)); // 3 seconds ago
+    long currentTime = System.nanoTime();
+    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toNanos(3)); // 3 seconds ago
 
     // This should still throw a DatabricksTimeoutException even if action throws
     DatabricksTimeoutException exception =
@@ -121,11 +121,11 @@ class TimeoutHandlerTest {
         new TimeoutHandler(
             2, "Test operation", null, DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT);
 
-    // Manipulate the startTimeMillis to simulate elapsed time
-    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+    // Manipulate the startTimeNanos to simulate elapsed time
+    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     startTimeField.setAccessible(true);
-    long currentTime = System.currentTimeMillis();
-    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toMillis(3)); // 3 seconds ago
+    long currentTime = System.nanoTime();
+    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toNanos(3)); // 3 seconds ago
 
     // This should throw a DatabricksTimeoutException
     DatabricksTimeoutException exception =
@@ -153,11 +153,11 @@ class TimeoutHandlerTest {
     operationDescriptionField.setAccessible(true);
     assertEquals("Statement ID: test-statement-id", operationDescriptionField.get(handler));
 
-    // Manipulate the startTimeMillis to simulate elapsed time
-    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+    // Manipulate the startTimeNanos to simulate elapsed time
+    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     startTimeField.setAccessible(true);
-    long currentTime = System.currentTimeMillis();
-    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toMillis(6)); // 6 seconds ago
+    long currentTime = System.nanoTime();
+    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toNanos(6)); // 6 seconds ago
 
     // This should throw a DatabricksTimeoutException
     assertThrows(DatabricksTimeoutException.class, handler::checkTimeout);
@@ -179,11 +179,11 @@ class TimeoutHandlerTest {
         TimeoutHandler.forStatement(
             5, mockStatementId, mockClient, DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT);
 
-    // Manipulate the startTimeMillis to simulate elapsed time
-    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+    // Manipulate the startTimeNanos to simulate elapsed time
+    Field startTimeField = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     startTimeField.setAccessible(true);
-    long currentTime = System.currentTimeMillis();
-    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toMillis(6)); // 6 seconds ago
+    long currentTime = System.nanoTime();
+    startTimeField.set(handler, currentTime - TimeUnit.SECONDS.toNanos(6)); // 6 seconds ago
 
     // This should throw a DatabricksTimeoutException
     DatabricksTimeoutException exception =

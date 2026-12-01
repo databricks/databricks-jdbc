@@ -156,9 +156,9 @@ class TimeoutCancellationLifecycleTest {
                 DatabricksDriverErrorCode.STATEMENT_EXECUTION_TIMEOUT,
                 context,
                 executor);
-    Field start = TimeoutHandler.class.getDeclaredField("startTimeMillis");
+    Field start = TimeoutHandler.class.getDeclaredField("startTimeNanos");
     start.setAccessible(true);
-    start.setLong(handler, System.currentTimeMillis() - 2000);
+    start.setLong(handler, System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(2000));
     return handler;
   }
 }
