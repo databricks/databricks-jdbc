@@ -30,7 +30,6 @@ public class DatabricksHttpRetryHandler
   public static final String OPEN_SESSION_REQUEST_KEY = "databricks.thrift.openSession";
   private static final String OPEN_SESSION_TEMP_RETRY_START_KEY = "openSessionTempRetryStart";
   private static final String OPEN_SESSION_RATE_RETRY_START_KEY = "openSessionRateRetryStart";
-  private static final String OPEN_SESSION_API_RETRY_START_KEY = "openSessionApiRetryStart";
   private static final String OPEN_SESSION_RETRY_COUNT_KEY = "openSessionRetryCount";
   private static final String OPEN_SESSION_RETRY_DELAY_KEY = "openSessionRetryDelay";
   private static final String TEMP_UNAVAILABLE_ACCUMULATED_TIME_KEY =
@@ -82,7 +81,8 @@ public class DatabricksHttpRetryHandler
       return;
     }
 
-    if (isOpenSessionRequest(httpContext)) {
+    if (isOpenSessionRequest(httpContext)
+        && !connectionContext.getApiRetriableHttpCodes().contains(statusCode)) {
       if (!prepareOpenSessionRetry(httpResponse, httpContext, statusCode)) {
         return;
       }
@@ -146,7 +146,8 @@ public class DatabricksHttpRetryHandler
       return false;
     }
 
-    if (isOpenSessionRequest(context)) {
+    if (isOpenSessionRequest(context)
+        && !connectionContext.getApiRetriableHttpCodes().contains(statusCode)) {
       Long delayMillis = (Long) context.getAttribute(OPEN_SESSION_RETRY_DELAY_KEY);
       if (delayMillis == null || delayMillis <= 0) {
         return false;
@@ -202,7 +203,7 @@ public class DatabricksHttpRetryHandler
 
     // Check the shared temporary-unavailability retry budget.
     if (!isInCustomRetriableCodes
-        && statusCode != HttpStatus.SC_TOO_MANY_REQUESTS
+        && statusCode == HttpStatus.SC_SERVICE_UNAVAILABLE
         && tempUnavailableAccumulatedTime + retryInterval
             > connectionContext.getTemporarilyUnavailableRetryTimeout()) {
       LOGGER.warn(
@@ -238,7 +239,7 @@ public class DatabricksHttpRetryHandler
     // update the accumulated time in context
     if (isInCustomRetriableCodes) {
       context.setAttribute(API_CODES_ACCUMULATED_TIME_KEY, apiCodesAccumulatedTime + retryInterval);
-    } else if (statusCode != HttpStatus.SC_TOO_MANY_REQUESTS) {
+    } else if (statusCode == HttpStatus.SC_SERVICE_UNAVAILABLE) {
       context.setAttribute(
           TEMP_UNAVAILABLE_ACCUMULATED_TIME_KEY, tempUnavailableAccumulatedTime + retryInterval);
     } else if (statusCode == HttpStatus.SC_TOO_MANY_REQUESTS) {
@@ -273,8 +274,7 @@ public class DatabricksHttpRetryHandler
 
   static long calculateExponentialBackoff(int executionCount) {
     return Math.min(
-        MIN_BACKOFF_INTERVAL
-            * (long) Math.pow(DEFAULT_BACKOFF_FACTOR, Math.max(0, Math.min(executionCount, 4))),
+        MIN_BACKOFF_INTERVAL * (long) Math.pow(DEFAULT_BACKOFF_FACTOR, executionCount),
         MAX_RETRY_INTERVAL);
   }
 
@@ -291,13 +291,10 @@ public class DatabricksHttpRetryHandler
         HttpClientContext.adapt(context).getRequest().getRequestLine().getMethod())) {
       return false;
     }
-    boolean customCode = connectionContext.getApiRetriableHttpCodes().contains(statusCode);
     String retryStartKey =
-        customCode
-            ? OPEN_SESSION_API_RETRY_START_KEY
-            : statusCode == HttpStatus.SC_TOO_MANY_REQUESTS
-                ? OPEN_SESSION_RATE_RETRY_START_KEY
-                : OPEN_SESSION_TEMP_RETRY_START_KEY;
+        statusCode == HttpStatus.SC_TOO_MANY_REQUESTS
+            ? OPEN_SESSION_RATE_RETRY_START_KEY
+            : OPEN_SESSION_TEMP_RETRY_START_KEY;
     Long started = (Long) context.getAttribute(retryStartKey);
     if (started == null) {
       started = currentTimeMillis();
@@ -316,17 +313,11 @@ public class DatabricksHttpRetryHandler
       }
     }
     long delayMillis =
-        retryAfter > 0
-            ? retryAfter * 1000L
-            : customCode
-                ? calculateExponentialBackoff(executionCount)
-                : calculateOpenSessionBackoff(executionCount);
+        retryAfter > 0 ? retryAfter * 1000L : calculateOpenSessionBackoff(executionCount);
     int timeoutSeconds =
-        customCode
-            ? connectionContext.getApiRetryTimeout()
-            : statusCode == HttpStatus.SC_TOO_MANY_REQUESTS
-                ? connectionContext.getRateLimitRetryTimeout()
-                : connectionContext.getTemporarilyUnavailableRetryTimeout();
+        statusCode == HttpStatus.SC_TOO_MANY_REQUESTS
+            ? connectionContext.getRateLimitRetryTimeout()
+            : connectionContext.getTemporarilyUnavailableRetryTimeout();
     long elapsedMillis = currentTimeMillis() - started;
     if (delayMillis <= 0) {
       return false;

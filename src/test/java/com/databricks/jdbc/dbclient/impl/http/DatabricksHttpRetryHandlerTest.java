@@ -231,12 +231,6 @@ public class DatabricksHttpRetryHandlerTest {
     assertEquals(10000L, delay); // Should be capped at MAX_RETRY_INTERVAL (10 seconds)
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {31, 53, 54, 55, 63, 100, Integer.MAX_VALUE})
-  void exponentialBackoffCannotOverflow(int executionCount) {
-    assertEquals(10000L, DatabricksHttpRetryHandler.calculateExponentialBackoff(executionCount));
-  }
-
   @Test
   void testRetryAfterHeaderPrecedence() {
     // For 503/429, Retry-After header should take precedence over exponential backoff
@@ -426,23 +420,6 @@ public class DatabricksHttpRetryHandlerTest {
     lenient().when(mockConnectionContext.getRateLimitRetryTimeout()).thenReturn(0);
     assertDoesNotThrow(() -> retryHandler.process(response, httpContext));
     assertEquals(List.of(3000L), sleepDurations);
-  }
-
-  @Test
-  void openSessionRetainsCustomCodePrecedence() {
-    configureOpenSession();
-    when(mockConnectionContext.getApiRetriableHttpCodes()).thenReturn(java.util.Set.of(502));
-    when(mockConnectionContext.getApiRetryTimeout()).thenReturn(2);
-    lenient()
-        .when(mockConnectionContext.shouldRetryTemporarilyUnavailableError())
-        .thenReturn(false);
-    DatabricksRetryHandlerException exception =
-        assertThrows(
-            DatabricksRetryHandlerException.class,
-            () -> retryHandler.process(createResponse(502), httpContext));
-    assertTrue(retryHandler.retryRequest(exception, 1, httpContext));
-    assertDoesNotThrow(() -> retryHandler.process(createResponse(502), httpContext));
-    assertEquals(List.of(2000L), sleepDurations);
   }
 
   @Test

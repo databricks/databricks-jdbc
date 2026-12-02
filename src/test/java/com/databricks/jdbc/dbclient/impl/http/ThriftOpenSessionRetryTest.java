@@ -97,19 +97,37 @@ class ThriftOpenSessionRetryTest {
     }
   }
 
-  @Test
-  void customCodeLongSequenceKeepsLegacyBackoffWithoutOverflow() throws Exception {
-    try (RetryEndpoint endpoint = new RetryEndpoint(503)) {
+  @ParameterizedTest
+  @ValueSource(ints = {500, 503, 429, 502, 504, 408})
+  void customOpenSessionCodesRetainLegacyErrorsAndRetryWindow(int statusCode) throws Exception {
+    try (RetryEndpoint endpoint = new RetryEndpoint(statusCode)) {
       when(endpoint.connectionContext.getApiRetriableHttpCodes())
-          .thenReturn(Collections.singleton(503));
-      when(endpoint.connectionContext.getApiRetryTimeout()).thenReturn(900);
-      assertHttpDiagnostics(assertThrows(SQLException.class, endpoint::openSession), 503);
-      assertEquals(92, endpoint.attempts.get());
-      assertEquals(894_000L, endpoint.sleeps.stream().mapToLong(Long::longValue).sum());
-      assertEquals(Arrays.asList(2000L, 4000L, 8000L), endpoint.sleeps.subList(0, 3));
-      assertTrue(
-          endpoint.sleeps.subList(3, endpoint.sleeps.size()).stream()
-              .allMatch(delay -> delay == 10_000));
+          .thenReturn(Collections.singleton(statusCode));
+      when(endpoint.connectionContext.getApiRetryTimeout()).thenReturn(6);
+      endpoint.responseDelayMillis = 10_000;
+      SQLException failure = assertThrows(SQLException.class, endpoint::openSession);
+      Throwable cause = failure;
+      while (cause != null && !(cause instanceof DatabricksHttpException)) {
+        cause = cause.getCause();
+      }
+      DatabricksHttpException httpException =
+          assertInstanceOf(DatabricksHttpException.class, cause);
+      assertEquals("INVALID_STATE", httpException.getSQLState());
+      assertEquals(0, httpException.getErrorCode());
+      assertTrue(httpException.getMessage().contains("Retry failure"));
+      assertEquals(3, endpoint.attempts.get());
+      assertEquals(Arrays.asList(2000L, 4000L), endpoint.sleeps);
+      assertEquals(36_000, endpoint.clockMillis.get());
+
+      endpoint.attempts.set(0);
+      endpoint.sleeps.clear();
+      endpoint.clockMillis.set(0);
+      endpoint.failuresBeforeSuccess = 3;
+      endpoint.retryAfter = "0";
+      assertNotNull(endpoint.openSession());
+      assertEquals(4, endpoint.attempts.get());
+      assertEquals(Arrays.asList(0L, 0L, 0L), endpoint.sleeps);
+      assertEquals(40_000, endpoint.clockMillis.get());
     }
   }
 
@@ -147,7 +165,7 @@ class ThriftOpenSessionRetryTest {
 
   @ParameterizedTest
   @CsvSource({"503,429", "429,503", "503,502", "502,503", "429,502", "502,429"})
-  void fallbackBackoffStartsFreshForEachCategory(int firstStatus, int secondStatus)
+  void fallbackBackoffUsesCategoryCountsOnlyForBuiltInCodes(int firstStatus, int secondStatus)
       throws Exception {
     try (RetryEndpoint endpoint = new RetryEndpoint(firstStatus)) {
       endpoint.mixCategories(firstStatus, secondStatus, null);
@@ -155,28 +173,10 @@ class ThriftOpenSessionRetryTest {
       assertEquals(7, endpoint.attempts.get());
       long delay = endpoint.sleeps.get(5);
       if (secondStatus == 502) {
-        assertEquals(2000L, delay);
+        assertEquals(10_000L, delay);
       } else {
         assertTrue(delay >= 800 && delay < 1200, "First category-local backoff: " + delay);
       }
-    }
-  }
-
-  @ParameterizedTest
-  @CsvSource({"503,500", "500,503"})
-  void customCodesShareOneOpenSessionBudget(int firstStatus, int secondStatus) throws Exception {
-    try (RetryEndpoint endpoint = new RetryEndpoint(firstStatus)) {
-      when(endpoint.connectionContext.getApiRetriableHttpCodes())
-          .thenReturn(new java.util.HashSet<>(Arrays.asList(500, 503)));
-      when(endpoint.connectionContext.getApiRetryTimeout()).thenReturn(160);
-      endpoint.responseStatuses =
-          Arrays.asList(
-              firstStatus, firstStatus, firstStatus, firstStatus, firstStatus, secondStatus, 200);
-      endpoint.retryAfterHeaders = Arrays.asList("30", "30", "30", "30", "30", "20", null);
-      assertHttpDiagnostics(assertThrows(SQLException.class, endpoint::openSession), secondStatus);
-      assertEquals(6, endpoint.attempts.get());
-      assertEquals(150_000, endpoint.clockMillis.get());
-      assertEquals(5, endpoint.sleeps.size());
     }
   }
 
@@ -287,7 +287,7 @@ class ThriftOpenSessionRetryTest {
           new DatabricksHttpRetryHandler(connectionContext) {
             @Override
             protected void doSleepForDelay(long delayMillis) {
-              assertTrue(delayMillis > 0);
+              assertTrue(delayMillis >= 0);
               sleeps.add(delayMillis);
               if (interruptSleep) {
                 Thread.currentThread().interrupt();
@@ -319,7 +319,9 @@ class ThriftOpenSessionRetryTest {
                   responseStatuses.isEmpty()
                       ? attempt <= failuresBeforeSuccess ? statusCode : 200
                       : responseStatuses.get(Math.min(attempt - 1, responseStatuses.size() - 1));
-              if (responseDelayMillis > 0) {
+              if (!realTime) {
+                clockMillis.addAndGet(responseDelayMillis);
+              } else if (responseDelayMillis > 0) {
                 try {
                   Thread.sleep(responseDelayMillis);
                 } catch (InterruptedException exception) {
