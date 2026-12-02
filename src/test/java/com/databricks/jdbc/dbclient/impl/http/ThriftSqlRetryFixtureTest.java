@@ -117,6 +117,12 @@ class ThriftSqlRetryFixtureTest {
     return new DatabricksHttpClient(client, null);
   }
 
+  /** The handler builds its policy once, so a re-stubbed context needs a new client. */
+  private void rebuildHttpClient() throws Exception {
+    httpClient.close();
+    httpClient = newHttpClient();
+  }
+
   private TCLIService.Client thriftClient(String url) {
     DatabricksConfig config = mock(DatabricksConfig.class);
     when(config.authenticate()).thenReturn(Collections.emptyMap());
@@ -336,8 +342,9 @@ class ThriftSqlRetryFixtureTest {
   }
 
   @Test
-  void exhaustedUnavailableBudgetKeepsMainsRetryFailure() {
+  void exhaustedUnavailableBudgetKeepsMainsRetryFailure() throws Exception {
     when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(1);
+    rebuildHttpClient();
     server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503).withHeader("Retry-After", "1")));
 
     TTransportException error =
@@ -390,6 +397,7 @@ class ThriftSqlRetryFixtureTest {
   void rateLimitAfterUnavailableWaitsGetsItsOwnBudget() throws Exception {
     realSleeps = true;
     when(context.getRateLimitRetryTimeout()).thenReturn(2);
+    rebuildHttpClient();
     respondInOrder(
         status(503).withHeader("Retry-After", "1"),
         status(503).withHeader("Retry-After", "1"),

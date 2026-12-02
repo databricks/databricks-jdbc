@@ -45,10 +45,12 @@ public class DatabricksHttpRetryHandler
   private static final String SQL_RETRY_DELAY_KEY = "databricks.sqlRetryDelay";
 
   private final IDatabricksConnectionContext connectionContext;
-  private volatile SqlRetryPolicy sqlRetryPolicy;
+  private final SqlRetryPolicy sqlRetryPolicy;
 
   public DatabricksHttpRetryHandler(IDatabricksConnectionContext connectionContext) {
     this.connectionContext = connectionContext;
+    // Built once so the interceptor never parses URL parameters.
+    this.sqlRetryPolicy = SqlRetryPolicy.from(connectionContext);
   }
 
   /**
@@ -112,9 +114,8 @@ public class DatabricksHttpRetryHandler
     }
     Header retryAfter = httpResponse.getFirstHeader(RETRY_AFTER_HEADER);
     long delay =
-        sqlRetryPolicy()
-            .delayAfterStatus(
-                attempts, statusCode, retryAfter == null ? null : retryAfter.getValue());
+        sqlRetryPolicy.delayAfterStatus(
+            attempts, statusCode, retryAfter == null ? null : retryAfter.getValue());
     if (delay != SqlRetryPolicy.STOP) {
       httpContext.setAttribute(SQL_RETRY_DELAY_KEY, delay);
     } else if (!isStatusCodeRetryable(statusCode)) {
@@ -281,7 +282,7 @@ public class DatabricksHttpRetryHandler
       }
       delay = (Long) pending;
     } else {
-      delay = sqlRetryPolicy().delayAfterException(attempts, exception);
+      delay = sqlRetryPolicy.delayAfterException(attempts, exception);
       if (delay == SqlRetryPolicy.STOP) {
         return false;
       }
@@ -308,15 +309,6 @@ public class DatabricksHttpRetryHandler
   private static SqlRetryPolicy.Attempts sqlAttempts(HttpContext context) {
     Object attempts = context == null ? null : context.getAttribute(SQL_RETRY_ATTEMPTS_KEY);
     return attempts instanceof SqlRetryPolicy.Attempts ? (SqlRetryPolicy.Attempts) attempts : null;
-  }
-
-  private SqlRetryPolicy sqlRetryPolicy() {
-    SqlRetryPolicy policy = sqlRetryPolicy;
-    if (policy == null) {
-      policy = SqlRetryPolicy.from(connectionContext);
-      sqlRetryPolicy = policy;
-    }
-    return policy;
   }
 
   @VisibleForTesting

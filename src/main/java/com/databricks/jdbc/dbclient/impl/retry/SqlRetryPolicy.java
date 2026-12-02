@@ -122,16 +122,22 @@ public final class SqlRetryPolicy {
     this.nanoClock = nanoClock;
   }
 
-  /** Maps the existing JDBC retry URL parameters onto the policy. */
+  /**
+   * Maps the existing JDBC retry URL parameters onto the policy. Build it once per client: the
+   * values it reads are validated when the connection context is parsed ({@code
+   * ValidationUtil.validateRetryParameters}), and the timeouts of disabled retries stay unread.
+   */
   public static SqlRetryPolicy from(IDatabricksConnectionContext context) {
+    boolean retryRateLimit = Boolean.TRUE.equals(context.shouldRetryRateLimitError());
     Set<Integer> customCodes = context.getApiRetriableHttpCodes();
+    boolean hasCustomCodes = customCodes != null && !customCodes.isEmpty();
     return new SqlRetryPolicy(
-        Boolean.TRUE.equals(context.shouldRetryRateLimitError()),
+        retryRateLimit,
         Boolean.TRUE.equals(context.shouldRetryTemporarilyUnavailableError()),
-        secondsToMillis(context.getRateLimitRetryTimeout()),
+        retryRateLimit ? secondsToMillis(context.getRateLimitRetryTimeout()) : 0L,
         secondsToMillis(context.getTemporarilyUnavailableRetryTimeout()),
-        secondsToMillis(context.getApiRetryTimeout()),
-        customCodes == null ? null : new HashSet<>(customCodes),
+        hasCustomCodes ? secondsToMillis(context.getApiRetryTimeout()) : 0L,
+        hasCustomCodes ? new HashSet<>(customCodes) : null,
         DEFAULT_MIN_WAIT_MILLIS,
         DEFAULT_MAX_WAIT_MILLIS,
         DEFAULT_MAX_RETRIES,
