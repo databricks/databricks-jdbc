@@ -650,7 +650,7 @@ public class DatabricksSdkClientTest {
   }
 
   @ParameterizedTest(name = "cloudFetch={0}, disposition={1}")
-  @CsvSource({"true, EXTERNAL_LINKS", "false, INLINE"})
+  @CsvSource({"true, INLINE_OR_EXTERNAL_LINKS", "false, INLINE_OR_EXTERNAL_LINKS"})
   public void testApcMetadataUsesArrowStreamWithConfiguredDisposition(
       boolean cloudFetchEnabled, String expectedDisposition) throws Exception {
     useRealJsonSerialization();
