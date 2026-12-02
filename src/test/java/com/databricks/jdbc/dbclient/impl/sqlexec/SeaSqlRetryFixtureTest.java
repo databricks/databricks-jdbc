@@ -428,6 +428,50 @@ class SeaSqlRetryFixtureTest {
   }
 
   @Test
+  void interruptedBackoffKeepsTheSdkException() throws Exception {
+    String statement = "/api/2.0/sql/statements/stmt";
+    server.stubFor(any(urlPathEqualTo(statement)).willReturn(status(502)));
+    DatabricksSdkClient client =
+        client(
+            context(""),
+            millis -> {
+              throw new InterruptedException("interrupted");
+            });
+    try {
+      DatabricksException error =
+          assertThrows(
+              DatabricksException.class,
+              () -> client.closeStatement(StatementId.deserialize("stmt")));
+
+      // Same exception as main's SDK backoff.
+      assertEquals("Current thread was interrupted", error.getMessage());
+      assertInstanceOf(InterruptedException.class, error.getCause());
+      assertTrue(Thread.currentThread().isInterrupted(), "interrupt status is kept");
+      assertEquals(1, requests(statement));
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  void exhaustedNetworkRetriesKeepTheSdkException() throws Exception {
+    server.stubFor(
+        any(urlPathEqualTo(STATUS)).willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+
+    DatabricksSQLException error =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> client("").checkStatementAlive(StatementId.deserialize("stmt")));
+
+    assertExponentialSleeps(5);
+    // Main's SDK raised DatabricksException once its I/O retries ran out; the type is kept.
+    DatabricksException exhausted = assertInstanceOf(DatabricksException.class, error.getCause());
+    assertTrue(exhausted.getMessage().contains("failed after 6 attempts"), exhausted.getMessage());
+    assertEquals(
+        523, assertInstanceOf(DatabricksError.class, exhausted.getCause()).getStatusCode());
+  }
+
+  @Test
   void untaggedRequestsKeepSdkRetries() throws Exception {
     respondInOrder(STATUS, status(503), json("{\"statement_id\":\"stmt\"}"));
     ApiClient apiClient =

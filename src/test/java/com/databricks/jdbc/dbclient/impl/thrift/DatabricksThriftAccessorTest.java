@@ -980,6 +980,9 @@ public class DatabricksThriftAccessorTest {
                 .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS)));
     when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
         .thenThrow(interruptedRetryWait());
+    // A failed cancel does not replace the interrupt error.
+    when(thriftClient.CancelOperation(any(TCancelOperationReq.class)))
+        .thenThrow(new TTransportException("cancel failed"));
     Statement statement = mock(Statement.class);
     when(parentStatement.getStatement()).thenReturn(statement);
     when(statement.getQueryTimeout()).thenReturn(0);
@@ -1006,6 +1009,8 @@ public class DatabricksThriftAccessorTest {
                 .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS)));
     when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
         .thenThrow(interruptedRetryWait());
+    when(thriftClient.CancelOperation(any(TCancelOperationReq.class)))
+        .thenThrow(new TTransportException("cancel failed"));
 
     DatabricksSQLException e =
         assertThrows(DatabricksSQLException.class, () -> accessor.getThriftResponse(request));

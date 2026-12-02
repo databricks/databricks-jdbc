@@ -20,7 +20,8 @@ All-purpose-cluster (APC) SEA requests use the same types:
 |---|---|
 | CreateSession with `backend_compute` | CreateSession |
 | DeleteSession with a `backend_compute` query | CloseSession |
-| ExecuteStatement (sync and async) | ExecuteStatement, or ExecuteMetadataQuery for metadata SQL |
+| ExecuteStatement, sync | ExecuteStatement, or ExecuteMetadataQuery for metadata SQL |
+| ExecuteStatement, async (always user SQL) | ExecuteStatement |
 | GetStatement with `backend_compute` and `row_offset=0` | GetStatementStatus |
 | result fetch by chunk index with `GetResultDataQuery` (`backend_compute`, `row_offset`) | GetResultChunks |
 | CloseStatement with a `backend_compute` query | CloseStatement |
