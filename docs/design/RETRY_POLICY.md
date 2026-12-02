@@ -53,7 +53,8 @@ failure ("Temporary failure in name resolution", "try again"). Any other `Unknow
 is permanent, including the JDK negative-cache form that carries only the host name and musl's
 "Name does not resolve". Any other `SSLHandshakeException`, such as a fatal `handshake_failure`
 or `protocol_version` alert or "No appropriate protocol", is a client configuration error and
-fails at once, as on main. Certificate failures are any cause that is a `CertificateException`,
+fails at once, as it did on Thrift on main; main's SDK instead retried it for idempotent SEA
+requests. Certificate failures are any cause that is a `CertificateException`,
 `CertPathValidatorException`, `CertPathBuilderException` or `SSLPeerUnverifiedException`.
 
 A valid `Retry-After` is one that parses as delta seconds or an HTTP-date. An empty or malformed
@@ -64,8 +65,9 @@ header counts as absent.
 The wait before retry *n* is `Retry-After` (seconds or HTTP-date) clamped to [1 s, 60 s], or
 `1 s * 2^n` capped at 60 s, plus 5–25% jitter (at least 50 ms). Each failure class has its own
 budget. A class is charged the duration of the attempts that failed with it and the waits after
-them, as main's per-class accumulators were. A retry happens only if the class's charged time
-plus the next wait fits its budget, so a 429 after long 503 waits still has its full 120 s:
+them. Main also kept one accumulator per class, but charged it only the waits. A retry happens
+only if the class's charged time plus the next wait fits its budget, so a 429 after long 503
+waits still has its full 120 s:
 
 | Failure class | Budget | Retry count limit |
 |---|---|---|
@@ -145,7 +147,9 @@ call the client directly, and it is their only retry.
 
 ## Limitations
 
-Neither limitation is a regression, because main retried neither failure.
+Neither limitation is a regression. Main's Thrift handler retried neither failure, and main's
+SDK retries of a temporary DNS failure for idempotent SEA requests also failed while the
+negative cache held.
 
 - **Thrift response bodies.** The transport reads the response body after the HTTP client
   returns, outside the retry handler. A connection reset, premature EOF or read timeout while

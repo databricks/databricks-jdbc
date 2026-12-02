@@ -47,6 +47,9 @@ import com.github.tomakehurst.wiremock.http.Fault;
 import java.io.InterruptedIOException;
 import java.net.ServerSocket;
 import java.nio.ByteBuffer;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -244,6 +247,23 @@ class ThriftSqlRetryFixtureTest {
       assertEquals(2, requestCount(), "HTTP " + status);
       assertExponentialSleeps(1);
     }
+  }
+
+  @Test
+  void openSessionHonorsAnHttpDateRetryAfter() throws Exception {
+    String retryAfter =
+        ZonedDateTime.now(ZoneOffset.UTC)
+            .plusSeconds(3)
+            .format(DateTimeFormatter.RFC_1123_DATE_TIME);
+    respondInOrder(status(503).withHeader("Retry-After", retryAfter), openSessionReply());
+
+    thriftClient().OpenSession(new TOpenSessionReq());
+
+    assertEquals(2, requestCount());
+    assertEquals(1, sleeps.size());
+    // Main threw NumberFormatException on an HTTP-date here; the policy clamps it like delta
+    // seconds: 3 s plus jitter.
+    assertTrue(sleeps.get(0) >= 1_000 && sleeps.get(0) <= 3_750, "sleeps " + sleeps);
   }
 
   @Test

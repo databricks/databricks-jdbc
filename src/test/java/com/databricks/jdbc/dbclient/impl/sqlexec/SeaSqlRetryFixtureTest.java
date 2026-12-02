@@ -287,6 +287,62 @@ class SeaSqlRetryFixtureTest {
     assertEquals(523, error.getStatusCode());
   }
 
+  private static ResponseDefinitionBuilder errorWithMessage(int status, String message) {
+    return aResponse()
+        .withStatus(status)
+        .withHeader("Content-Type", "application/json")
+        .withBody("{\"error_code\":\"TEMPORARILY_UNAVAILABLE\",\"message\":\"" + message + "\"}");
+  }
+
+  @Test
+  void executeStatementDoesNotRetryATransientSdkErrorMessage() throws Exception {
+    respondInOrder(CREATE_SESSION, sessionCreated());
+    respondInOrder(
+        STATEMENTS,
+        errorWithMessage(500, "Job aborted while the cluster started: ClusterNotReadyException"));
+    DatabricksSdkClient client = client("");
+    DatabricksConnection connection = new DatabricksConnection(context(""), client);
+    connection.open();
+
+    DatabricksError error =
+        assertThrows(
+            DatabricksError.class,
+            () ->
+                client.executeStatement(
+                    "SELECT 1",
+                    WAREHOUSE,
+                    new HashMap<>(),
+                    StatementType.QUERY,
+                    connection.getSession(),
+                    null,
+                    null));
+
+    // Main's SDK retried this message match up to 4 times; the policy retries statuses only.
+    assertEquals(1, requests(STATEMENTS));
+    assertTrue(sleeps.isEmpty(), "sleeps " + sleeps);
+    assertEquals(500, error.getStatusCode());
+    assertTrue(error.getMessage().contains("ClusterNotReadyException"), error.getMessage());
+  }
+
+  @Test
+  void statusPollDoesNotRetryATransientSdkErrorMessage() throws Exception {
+    server.stubFor(
+        any(urlPathEqualTo(STATUS))
+            .willReturn(errorWithMessage(400, "Unknown worker environment for cluster")));
+
+    DatabricksSQLException error =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> client("").checkStatementAlive(StatementId.deserialize("stmt")));
+
+    // Main's SDK retried this message match up to 4 times; the policy retries statuses only.
+    assertEquals(1, requests(STATUS));
+    assertTrue(sleeps.isEmpty(), "sleeps " + sleeps);
+    DatabricksError cause = assertInstanceOf(DatabricksError.class, error.getCause());
+    assertEquals(400, cause.getStatusCode());
+    assertTrue(cause.getMessage().contains("Unknown worker environment"), cause.getMessage());
+  }
+
   @Test
   void longerRateLimitBudgetAllowsMoreCreateSessionAttempts() throws Exception {
     server.stubFor(any(urlPathEqualTo(CREATE_SESSION)).willReturn(status(429)));
