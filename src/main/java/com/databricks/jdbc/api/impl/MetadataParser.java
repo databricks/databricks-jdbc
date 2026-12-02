@@ -16,7 +16,10 @@ public class MetadataParser {
    */
   public static Map<String, String> parseStructMetadata(String metadata) {
     Map<String, String> typeMap = new LinkedHashMap<>();
-    metadata = metadata.substring("STRUCT<".length(), metadata.length() - 1);
+    metadata = metadata.substring("STRUCT<".length(), metadata.length() - 1).trim();
+    if (metadata.isEmpty()) {
+      return typeMap;
+    }
     String[] fields = splitFields(metadata);
 
     for (String field : fields) {
