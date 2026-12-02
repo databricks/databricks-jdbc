@@ -85,8 +85,9 @@ When retries run out, the final error has main's type for that failure. On Thrif
 custom codes still raise `Retry failure` (`INVALID_STATE`), and other statuses reach the
 transport's HTTP status check. On SEA, a failure the SDK would have retried raises
 `DatabricksException` with the `DatabricksError` as its cause. Any other failure surfaces as the
-`DatabricksError` itself. An interrupted backoff raises `InterruptedIOException`, which Thrift
-reports as `THREAD_INTERRUPTED_ERROR`. SEA keeps the SDK's `DatabricksException`.
+`DatabricksError` itself. An interrupted backoff raises `InterruptedIOException`. The Thrift
+transport turns it into a `THREAD_INTERRUPTED_ERROR` exception, which callers receive as the cause
+of the accessor's usual `SQLException`. SEA keeps the SDK's `DatabricksException`.
 
 ## Unchanged paths
 

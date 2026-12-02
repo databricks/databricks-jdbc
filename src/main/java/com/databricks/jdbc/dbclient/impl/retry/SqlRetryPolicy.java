@@ -296,7 +296,7 @@ public final class SqlRetryPolicy {
       boolean countCapped,
       Long retryAfterMillis,
       String failure) {
-    if (countCapped && attempts.retries >= maxRetries) {
+    if (countCapped && attempts.cappedRetries >= maxRetries) {
       LOGGER.warn(
           "{} failed with {} after {} retries; retry limit reached",
           attempts.type,
@@ -322,6 +322,9 @@ public final class SqlRetryPolicy {
     attempts.spentMillis[budgetClass.ordinal()] = spent + wait;
     attempts.attemptStartNanos = now + wait * 1_000_000L;
     attempts.retries++;
+    if (countCapped) {
+      attempts.cappedRetries++;
+    }
     LOGGER.debug(
         "{} failed with {} (retry {}), retrying in {} ms",
         attempts.type,
@@ -360,6 +363,8 @@ public final class SqlRetryPolicy {
     private final long[] spentMillis = new long[BudgetClass.values().length];
     private long attemptStartNanos;
     private int retries;
+    // Retries without a server Retry-After or custom code; only these count toward the cap.
+    private int cappedRetries;
 
     Attempts(SqlRequestType type, long startNanos) {
       this.type = type;

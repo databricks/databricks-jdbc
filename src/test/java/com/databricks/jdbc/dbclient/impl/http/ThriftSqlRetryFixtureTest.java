@@ -415,6 +415,8 @@ class ThriftSqlRetryFixtureTest {
           assertInstanceOf(DatabricksHttpException.class, error.getCause());
       assertEquals(DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), cause.getSQLState());
       assertEquals(1014, DatabricksDriverErrorCode.valueOf(cause.getSQLState()).getCode());
+      // As for other enum-coded driver errors, the vendor code comes from the cause chain.
+      assertEquals(0, cause.getErrorCode());
       assertInstanceOf(InterruptedIOException.class, cause.getCause());
     } finally {
       Thread.interrupted();

@@ -332,14 +332,20 @@ class SqlRetryPolicyTest {
   @Test
   void serverDirectedRetriesAndCustomCodesAreBoundedOnlyByTime() {
     SqlRetryPolicy policy = policy(true, true, 120, 900, 3600, Set.of(500));
-    SqlRetryPolicy.Attempts unavailable = policy.start(EXECUTE_STATEMENT);
+    SqlRetryPolicy.Attempts unavailable = policy.start(OPEN_SESSION);
     SqlRetryPolicy.Attempts custom = policy.start(EXECUTE_STATEMENT);
     for (int retry = 1; retry <= 20; retry++) {
       assertNotEquals(STOP, policy.delayAfterStatus(unavailable, 503, "1"), "retry " + retry);
       assertNotEquals(STOP, policy.delayAfterStatus(custom, 500, null), "retry " + retry);
     }
-    // A later header-less failure is still capped by the retries already made.
-    assertEquals(STOP, policy.delayAfterStatus(unavailable, 429, null));
+    // Server-directed and custom-code retries do not use up the cap for header-less failures.
+    for (int retry = 1; retry <= 5; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(unavailable, 502, null), "retry " + retry);
+      assertNotEquals(STOP, policy.delayAfterException(custom, new ConnectException()));
+    }
+    assertEquals(STOP, policy.delayAfterStatus(unavailable, 502, null));
+    assertEquals(STOP, policy.delayAfterException(custom, new ConnectException()));
+    assertEquals(25, unavailable.retries());
   }
 
   @Test
