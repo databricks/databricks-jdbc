@@ -430,6 +430,42 @@ class SeaInlineArrowChunkProviderTest {
       verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 2L, 5L);
       verifyNoMoreInteractions(mockSdkClient);
     }
+
+    @Test
+    @DisplayName(
+        "Should treat an ARROW_BATCH continuation page without arrow_batches or row_count as empty")
+    void testArrowBatchContinuationPageWithoutBatchesOrRowCount() throws Exception {
+      ResultManifest manifest = arrowBatchManifest();
+      ResultData initial = arrowBatchPage(Collections.singletonList(arrowBatch(1, 2)), 2L, 0L, 1L);
+      ResultData omittedFieldsPage = arrowBatchPage(null, null, 2L, 2L);
+      ResultData page2 = arrowBatchPage(Collections.singletonList(arrowBatch(3)), 1L, 2L, null);
+
+      setupSessionMocks();
+      when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(1L), eq(2L)))
+          .thenReturn(omittedFieldsPage);
+      when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(2L), eq(2L))).thenReturn(page2);
+
+      provider =
+          new SeaInlineArrowChunkProvider(
+              initial, STATEMENT_ID, mockSession, new ArrowBatchPageDecoder(manifest));
+
+      ColumnInfo colInfo = new ColumnInfo();
+      List<Integer> values = new ArrayList<>();
+      while (provider.next()) {
+        ArrowResultChunkIterator it = provider.getChunk().getChunkIterator();
+        while (it.nextRow()) {
+          values.add(
+              (Integer) it.getColumnObjectAtCurrentRow(0, ColumnInfoTypeName.INT, "INT", colInfo));
+        }
+      }
+
+      assertEquals(Arrays.asList(1, 2, 3), values);
+      assertFalse(provider.hasNextChunk());
+      assertEquals(3L, provider.getRowCount());
+      verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 1L, 2L);
+      verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 2L, 2L);
+      verifyNoMoreInteractions(mockSdkClient);
+    }
   }
 
   private static ResultManifest arrowBatchManifest() throws IOException {

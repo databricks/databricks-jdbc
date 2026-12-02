@@ -255,17 +255,6 @@ public class DatabricksSdkClient implements IDatabricksClient {
         sessionInfo.sessionId());
   }
 
-  private String statementCollectionPath(ImmutableSessionInfo sessionInfo)
-      throws DatabricksValidationException {
-    if (isAllPurposeCluster(sessionInfo.computeResource()) || !sessionInfo.realtimeSession()) {
-      return STATEMENT_PATH;
-    }
-    return String.format(
-        WAREHOUSE_STATEMENT_PATH,
-        warehouseId(sessionInfo.computeResource()),
-        sessionInfo.sessionId());
-  }
-
   private String statementPath(StatementId statementId) throws DatabricksValidationException {
     if (statementId.isRealtimeSession()) {
       return String.format(

@@ -35,7 +35,10 @@ final class ArrowBatchPageDecoder implements PageDecoder {
           createArrowBatchByteStream(
               getSerializedResultManifestSchema(resultManifest), decompressed);
       return ArrowResultChunk.builder().withInputStream(stream, pageRows).build();
-    } catch (DatabricksSQLException | RuntimeException e) {
+    } catch (DatabricksSQLException e) {
+      // Preserve specific error codes (e.g. DECOMPRESSION_ERROR) from helpers.
+      throw e;
+    } catch (RuntimeException e) {
       throw new DatabricksParsingException(
           "Failed to parse native Arrow batches: " + e.getMessage(),
           e,
@@ -104,9 +107,10 @@ final class ArrowBatchPageDecoder implements PageDecoder {
       return arrowBatches;
     }
 
+    // Proto3 JSON omits empty lists and zero counts, so an empty page (final or continuation)
+    // may arrive with neither arrow_batches nor row_count.
     Long resultRowCount = resultData.getRowCount();
-    if (Long.valueOf(0L).equals(resultRowCount)
-        || (resultData.getNextChunkIndex() == null && resultRowCount == null)) {
+    if (resultRowCount == null || resultRowCount == 0L) {
       return Collections.emptyList();
     }
     throw parsingError("ARROW_BATCH response is missing arrow_batches");

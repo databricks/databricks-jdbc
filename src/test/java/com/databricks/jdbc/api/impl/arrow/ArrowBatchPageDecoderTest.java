@@ -91,6 +91,25 @@ class ArrowBatchPageDecoderTest {
   }
 
   @Test
+  void decodesEmptyPagesWithOmittedBatchesAndRowCount() throws Exception {
+    ArrowBatchPageDecoder decoder = new ArrowBatchPageDecoder(manifest());
+
+    assertEquals(Collections.emptyList(), readValues(decoder.decode(new ResultData())));
+    assertEquals(
+        Collections.emptyList(),
+        readValues(decoder.decode(new ResultData().setNextChunkIndex(1L))));
+  }
+
+  @Test
+  void rejectsMissingBatchesWhenRowsAreClaimed() {
+    ArrowBatchPageDecoder decoder = new ArrowBatchPageDecoder(manifest());
+
+    assertThrows(
+        DatabricksParsingException.class,
+        () -> decoder.decode(new ResultData().setRowCount(2L).setNextChunkIndex(1L)));
+  }
+
+  @Test
   void rejectsMalformedBatchMetadataAndBytes() throws Exception {
     ArrowBatchPageDecoder decoder = new ArrowBatchPageDecoder(manifest());
 
