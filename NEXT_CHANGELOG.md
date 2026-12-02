@@ -12,6 +12,8 @@
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
 - Updated bundled Jackson to 2.18.12 to address CVE-2026-110879.
 - Quote `OffsetDateTime` leaves in the text views of `DatabricksArray`, `DatabricksStruct`, and `DatabricksMap`.
+- Thrift and SEA SQL requests now share one idempotency-aware retry policy. Session, status, metadata, cancel and close requests retry transient HTTP errors (including 408, 500, 502, 504, and 429/503 without `Retry-After`) and network errors, up to 5 retries unless the server sends `Retry-After`. `ExecuteStatement` and Thrift `FetchResults` retry only 429, 503 with `Retry-After`, and connection failures. Waits add 5–25% jitter and are capped at 60 s, including `Retry-After` values (previously used as sent) and `ApiRetriableHttpCodes` backoff (previously capped at 10 s).
+- SEA now honors `RateLimitRetry`, `RateLimitRetryTimeout`, `TemporarilyUnavailableRetry`, `TemporarilyUnavailableRetryTimeout`, `ApiRetriableHttpCodes` and `ApiRetryTimeout`. On both backends `TemporarilyUnavailableRetryTimeout` also bounds the newly retried errors, and SEA `ExecuteStatement` no longer retries 503 without `Retry-After`.
 
 ### Fixed
 - Preserve String/Number digits for native scale-less DECIMAL/NUMERIC binds using inferred DECIMAL(p,s), rejecting invalid or unrepresentable values at bind time with SQLState INPUT_VALIDATION_ERROR (1015). With native parameters, bounded BigDecimals now use plain wire text and support negative scales (including setBigDecimal and batches); explicit-scale Number conversion preserves float and large-integer digits before rounding and rejects results exceeding 38 digits after rounding.
