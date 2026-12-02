@@ -19,6 +19,8 @@ import com.databricks.jdbc.dbclient.impl.thrift.DatabricksHttpTTransport;
 import com.databricks.jdbc.exception.DatabricksHttpException;
 import com.databricks.jdbc.exception.DatabricksRetryHandlerException;
 import com.databricks.jdbc.model.client.thrift.generated.TCLIService;
+import com.databricks.jdbc.model.client.thrift.generated.TCloseOperationReq;
+import com.databricks.jdbc.model.client.thrift.generated.TCloseSessionReq;
 import com.databricks.jdbc.model.client.thrift.generated.TExecuteStatementReq;
 import com.databricks.jdbc.model.client.thrift.generated.TExecuteStatementResp;
 import com.databricks.jdbc.model.client.thrift.generated.TFetchOrientation;
@@ -398,6 +400,52 @@ class ThriftSqlRetryFixtureTest {
 
     // About 2.2 s of 503 waits do not count against the 2 s rate-limit budget.
     assertEquals(4, requestCount());
+  }
+
+  @Test
+  void closeOperationGivesUpWithinTheCleanupBudget() {
+    realSleeps = true;
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503)));
+
+    long start = System.nanoTime();
+    TTransportException error =
+        assertThrows(
+            TTransportException.class,
+            () -> thriftClient().CloseOperation(new TCloseOperationReq(operation())));
+    double elapsedSeconds = (System.nanoTime() - start) / 1e9;
+
+    int requests = requestCount();
+    assertTrue(requests >= 2 && requests <= 3, "at most 2 retries: " + requests);
+    assertTrue(elapsedSeconds < 6, "about 5 s budget, took " + elapsedSeconds + " s");
+    // Same error as main for a 503 that is not retried further.
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), cause.getSQLState());
+  }
+
+  @Test
+  void closeSessionGivesUpWithinTheCleanupBudget() {
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503)));
+
+    assertThrows(
+        TTransportException.class,
+        () -> thriftClient().CloseSession(new TCloseSessionReq(new TSessionHandle(handleId()))));
+
+    assertTrue(requestCount() <= 3, "at most 2 retries: " + requestCount());
+    assertTrue(sleeps.size() <= 2, "sleeps " + sleeps);
+    assertTrue(sleeps.stream().mapToLong(Long::longValue).sum() <= 5_000, "sleeps " + sleeps);
+    sleeps.forEach(sleep -> assertTrue(sleep <= 2_500, "wait capped at 2 s: " + sleeps));
+  }
+
+  @Test
+  void statusPollStillRetriesFully() {
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503)));
+
+    assertThrows(
+        TTransportException.class, () -> thriftClient().GetOperationStatus(statusRequest()));
+
+    assertEquals(6, requestCount(), "1 attempt + 5 retries");
+    assertExponentialSleeps(5);
   }
 
   @Test

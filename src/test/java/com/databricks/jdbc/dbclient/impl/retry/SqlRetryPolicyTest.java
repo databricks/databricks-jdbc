@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.databricks.jdbc.api.impl.DatabricksConnectionContextFactory;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy.RetryClass;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
@@ -435,6 +436,64 @@ class SqlRetryPolicyTest {
     assertEquals(STOP, policy.delayAfterStatus(attempts, 500, "1"));
     assertEquals(STOP, policy.delayAfterException(attempts, new SocketTimeoutException()));
     assertEquals(0, attempts.retries());
+  }
+
+  static Stream<SqlRequestType> cleanupTypes() {
+    return Stream.of(SqlRequestType.values()).filter(t -> t.retryClass() == RetryClass.CLEANUP);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("cleanupTypes")
+  void cleanupRetriesAtMostTwiceWithinItsShortBudget(SqlRequestType type) {
+    for (String retryAfter : new String[] {null, "30"}) {
+      SqlRetryPolicy policy = policy();
+      SqlRetryPolicy.Attempts attempts = policy.start(type);
+      long totalWait = 0;
+      long delay;
+      while ((delay = policy.delayAfterStatus(attempts, 503, retryAfter)) != STOP) {
+        assertTrue(delay <= 2_500, type + " wait is capped at 2 s plus jitter: " + delay);
+        totalWait += delay;
+        advance(delay + 20);
+      }
+      assertTrue(
+          attempts.retries() >= 1 && attempts.retries() <= 2, type + " " + attempts.retries());
+      assertTrue(totalWait <= 5_000, type + " total wait " + totalWait);
+    }
+  }
+
+  @Test
+  void cleanupCapCoversCustomCodesAndNetworkErrors() {
+    SqlRetryPolicy policy = policy(true, true, 120, 900, 300, Set.of(500));
+    SqlRetryPolicy.Attempts custom = policy.start(SqlRequestType.CLOSE_OPERATION);
+    SqlRetryPolicy.Attempts network = policy.start(SqlRequestType.CLOSE_SESSION);
+    for (int retry = 1; retry <= 2; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(custom, 500, null), "retry " + retry);
+      assertNotEquals(STOP, policy.delayAfterException(network, new ConnectException()));
+    }
+    assertEquals(STOP, policy.delayAfterStatus(custom, 500, null));
+    assertEquals(STOP, policy.delayAfterException(network, new ConnectException()));
+  }
+
+  @Test
+  void slowCleanupAttemptsUseUpTheBudget() {
+    SqlRetryPolicy policy = policy();
+    SqlRetryPolicy.Attempts attempts = policy.start(SqlRequestType.CANCEL_STATEMENT);
+    advance(3_500); // the first attempt took 3.5 s, so no 2 s wait fits in 5 s
+    assertEquals(STOP, policy.delayAfterStatus(attempts, 503, null));
+  }
+
+  @Test
+  void statusPollsKeepTheFullPolicy() {
+    SqlRetryPolicy policy = policy();
+    for (SqlRequestType type :
+        new SqlRequestType[] {GET_OPERATION_STATUS, SqlRequestType.GET_STATEMENT_STATUS}) {
+      SqlRetryPolicy.Attempts attempts = policy.start(type);
+      for (int retry = 1; retry <= 5; retry++) {
+        assertNotEquals(STOP, policy.delayAfterStatus(attempts, 503, null), type + " " + retry);
+      }
+      assertEquals(STOP, policy.delayAfterStatus(attempts, 503, null));
+      assertEquals(5, attempts.retries());
+    }
   }
 
   /** Retries made for a persistent status, advancing the clock by each wait. */

@@ -344,6 +344,26 @@ class SeaSqlRetryFixtureTest {
   }
 
   @Test
+  void closeStatementGivesUpWithinTheCleanupBudget() throws Exception {
+    String statement = "/api/2.0/sql/statements/stmt";
+    server.stubFor(any(urlPathEqualTo(statement)).willReturn(status(503)));
+    DatabricksSdkClient client = client(context(""), Thread::sleep);
+
+    long start = System.nanoTime();
+    DatabricksException error =
+        assertThrows(
+            DatabricksException.class,
+            () -> client.closeStatement(StatementId.deserialize("stmt")));
+    double elapsedSeconds = (System.nanoTime() - start) / 1e9;
+
+    int requests = requests(statement);
+    assertTrue(requests >= 2 && requests <= 3, "at most 2 retries: " + requests);
+    assertTrue(elapsedSeconds < 6, "about 5 s budget, took " + elapsedSeconds + " s");
+    // Main's SDK raised DatabricksException once its 503 retries ran out; the type is kept.
+    assertEquals(503, assertInstanceOf(DatabricksError.class, error.getCause()).getStatusCode());
+  }
+
+  @Test
   void untaggedRequestsKeepSdkRetries() throws Exception {
     respondInOrder(STATUS, status(503), json("{\"statement_id\":\"stmt\"}"));
     ApiClient apiClient =

@@ -1,42 +1,43 @@
 package com.databricks.jdbc.dbclient.impl.retry;
 
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy.RetryClass;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * SQL API requests that share {@link SqlRetryPolicy} on both backends. The idempotency of each type
- * selects its retry strategy.
+ * SQL API requests that share {@link SqlRetryPolicy} on both backends. The retry class of each type
+ * selects its retry strategy and limits.
  */
 public enum SqlRequestType {
   // Both backends
-  CLOSE_SESSION(true, "CloseSession"),
-  EXECUTE_STATEMENT(false, "ExecuteStatement"),
+  CLOSE_SESSION(RetryClass.CLEANUP, "CloseSession"),
+  EXECUTE_STATEMENT(RetryClass.NON_IDEMPOTENT, "ExecuteStatement"),
 
   // SEA
-  CREATE_SESSION(true, null),
-  EXECUTE_METADATA_QUERY(true, null),
-  GET_STATEMENT_STATUS(true, null),
-  CANCEL_STATEMENT(true, null),
-  CLOSE_STATEMENT(true, null),
-  GET_RESULT_CHUNKS(true, null),
+  CREATE_SESSION(RetryClass.IDEMPOTENT, null),
+  EXECUTE_METADATA_QUERY(RetryClass.IDEMPOTENT, null),
+  GET_STATEMENT_STATUS(RetryClass.IDEMPOTENT, null),
+  CANCEL_STATEMENT(RetryClass.CLEANUP, null),
+  CLOSE_STATEMENT(RetryClass.CLEANUP, null),
+  GET_RESULT_CHUNKS(RetryClass.IDEMPOTENT, null),
 
   // Thrift
-  OPEN_SESSION(true, "OpenSession"),
-  GET_OPERATION_STATUS(true, "GetOperationStatus"),
+  OPEN_SESSION(RetryClass.IDEMPOTENT, "OpenSession"),
+  GET_OPERATION_STATUS(RetryClass.IDEMPOTENT, "GetOperationStatus"),
   // FETCH_NEXT moves the server cursor, so a retried fetch whose response was lost skips rows.
-  FETCH_RESULTS(false, "FetchResults"),
-  GET_RESULT_SET_METADATA(true, "GetResultSetMetadata"),
-  CANCEL_OPERATION(true, "CancelOperation"),
-  CLOSE_OPERATION(true, "CloseOperation"),
-  GET_CATALOGS(true, "GetCatalogs"),
-  GET_SCHEMAS(true, "GetSchemas"),
-  GET_TABLES(true, "GetTables"),
-  GET_COLUMNS(true, "GetColumns"),
-  GET_FUNCTIONS(true, "GetFunctions"),
-  GET_PRIMARY_KEYS(true, "GetPrimaryKeys"),
-  GET_CROSS_REFERENCE(true, "GetCrossReference"),
-  GET_TYPE_INFO(true, "GetTypeInfo"),
-  GET_TABLE_TYPES(true, "GetTableTypes");
+  FETCH_RESULTS(RetryClass.NON_IDEMPOTENT, "FetchResults"),
+  GET_RESULT_SET_METADATA(RetryClass.IDEMPOTENT, "GetResultSetMetadata"),
+  CANCEL_OPERATION(RetryClass.CLEANUP, "CancelOperation"),
+  CLOSE_OPERATION(RetryClass.CLEANUP, "CloseOperation"),
+  GET_CATALOGS(RetryClass.IDEMPOTENT, "GetCatalogs"),
+  GET_SCHEMAS(RetryClass.IDEMPOTENT, "GetSchemas"),
+  GET_TABLES(RetryClass.IDEMPOTENT, "GetTables"),
+  GET_COLUMNS(RetryClass.IDEMPOTENT, "GetColumns"),
+  GET_FUNCTIONS(RetryClass.IDEMPOTENT, "GetFunctions"),
+  GET_PRIMARY_KEYS(RetryClass.IDEMPOTENT, "GetPrimaryKeys"),
+  GET_CROSS_REFERENCE(RetryClass.IDEMPOTENT, "GetCrossReference"),
+  GET_TYPE_INFO(RetryClass.IDEMPOTENT, "GetTypeInfo"),
+  GET_TABLE_TYPES(RetryClass.IDEMPOTENT, "GetTableTypes");
 
   private static final Map<String, SqlRequestType> BY_THRIFT_METHOD = new HashMap<>();
 
@@ -48,16 +49,20 @@ public enum SqlRequestType {
     }
   }
 
-  private final boolean idempotent;
+  private final RetryClass retryClass;
   private final String thriftMethod;
 
-  SqlRequestType(boolean idempotent, String thriftMethod) {
-    this.idempotent = idempotent;
+  SqlRequestType(RetryClass retryClass, String thriftMethod) {
+    this.retryClass = retryClass;
     this.thriftMethod = thriftMethod;
   }
 
+  public RetryClass retryClass() {
+    return retryClass;
+  }
+
   public boolean isIdempotent() {
-    return idempotent;
+    return retryClass != RetryClass.NON_IDEMPOTENT;
   }
 
   /** Returns the type of a TCLIService call, or null for a method outside the policy. */

@@ -6,15 +6,18 @@ the DBSQL connector retry spec as databricks-sql-kernel implements it
 
 ## Classification
 
-Each request has a `SqlRequestType`. Its idempotency selects the strategy.
+Each request has a `SqlRequestType`. Its retry class (`SqlRetryPolicy.RetryClass`) selects the
+strategy and limits.
 
-| Backend | Idempotent | Non-idempotent |
-|---|---|---|
-| SEA | CreateSession, CloseSession, ExecuteMetadataQuery (driver metadata SQL, `StatementType.METADATA`), GetStatementStatus, CancelStatement, CloseStatement, GetResultChunks | ExecuteStatement |
-| Thrift | OpenSession, CloseSession, GetOperationStatus, GetResultSetMetadata, CancelOperation, CloseOperation, GetCatalogs/Schemas/Tables/Columns/Functions/PrimaryKeys/CrossReference/TypeInfo/TableTypes | ExecuteStatement, FetchResults |
+| Backend | Idempotent | Cleanup (idempotent, short budget) | Non-idempotent |
+|---|---|---|---|
+| SEA | CreateSession, ExecuteMetadataQuery (driver metadata SQL, `StatementType.METADATA`), GetStatementStatus, GetResultChunks | CloseSession, CloseStatement, CancelStatement | ExecuteStatement |
+| Thrift | OpenSession, GetOperationStatus, GetResultSetMetadata, GetCatalogs/Schemas/Tables/Columns/Functions/PrimaryKeys/CrossReference/TypeInfo/TableTypes | CloseSession, CloseOperation, CancelOperation | ExecuteStatement, FetchResults |
 
 FetchResults is non-idempotent because FETCH_NEXT moves the server cursor: a retry after a lost
-response would skip a batch.
+response would skip a batch. Cleanup requests use the idempotent strategy, but they make at most
+2 retries, with waits (including `Retry-After`) capped at 2 s, and never retry past 5 s in
+total. Closing during an outage therefore fails within seconds, close to main's single attempt.
 
 ## Strategies
 
@@ -49,6 +52,9 @@ plus the next wait fits its budget, so a 429 after long 503 waits still has its 
 | status in `ApiRetriableHttpCodes` | `ApiRetryTimeout` (300 s) | none |
 | any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response has a valid `Retry-After` |
 
+Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s per wait, and 5 s
+of attempts and waits in total.
+
 `RateLimitRetry=0` and `TemporarilyUnavailableRetry=0` turn off 429 and 503 retries.
 `ApiRetriableHttpCodes` makes its codes retryable for every request type.
 
@@ -62,6 +68,9 @@ plus the next wait fits its budget, so a 429 after long 503 waits still has its 
   retries without `Retry-After`. Server-directed 429/503 retries and `ApiRetriableHttpCodes` stay
   bounded by time alone, as on main. Otherwise a 900 s warehouse-start wait would end after
   about 5 retries.
+- **Cleanup budget.** The kernel gives close and cancel the full idempotent policy. JDBC caps them
+  at 2 retries within about 5 s. Main made a single attempt, and a full budget would hold
+  `Connection.close()` or `Statement.close()` for over a minute per request during an outage.
 - **Custom codes.** The kernel's override codes replace the defaults. `ApiRetriableHttpCodes`
   adds to them, as it always has.
 - **Thrift metadata SQL.** Thrift classifies by message name, so driver metadata SQL sent as

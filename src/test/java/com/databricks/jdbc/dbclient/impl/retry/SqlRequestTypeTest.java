@@ -3,6 +3,7 @@ package com.databricks.jdbc.dbclient.impl.retry;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy.RetryClass;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -11,37 +12,40 @@ import org.junit.jupiter.api.Test;
 class SqlRequestTypeTest {
 
   @Test
-  void everyRequestTypeHasTheSpecifiedIdempotency() {
-    Map<SqlRequestType, Boolean> expected = new EnumMap<>(SqlRequestType.class);
+  void everyRequestTypeHasTheSpecifiedRetryClass() {
+    Map<SqlRequestType, RetryClass> expected = new EnumMap<>(SqlRequestType.class);
     // SEA
-    expected.put(SqlRequestType.CREATE_SESSION, true);
-    expected.put(SqlRequestType.CLOSE_SESSION, true);
-    expected.put(SqlRequestType.EXECUTE_STATEMENT, false);
-    expected.put(SqlRequestType.EXECUTE_METADATA_QUERY, true);
-    expected.put(SqlRequestType.GET_STATEMENT_STATUS, true);
-    expected.put(SqlRequestType.CANCEL_STATEMENT, true);
-    expected.put(SqlRequestType.CLOSE_STATEMENT, true);
-    expected.put(SqlRequestType.GET_RESULT_CHUNKS, true);
+    expected.put(SqlRequestType.CREATE_SESSION, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.CLOSE_SESSION, RetryClass.CLEANUP);
+    expected.put(SqlRequestType.EXECUTE_STATEMENT, RetryClass.NON_IDEMPOTENT);
+    expected.put(SqlRequestType.EXECUTE_METADATA_QUERY, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_STATEMENT_STATUS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.CANCEL_STATEMENT, RetryClass.CLEANUP);
+    expected.put(SqlRequestType.CLOSE_STATEMENT, RetryClass.CLEANUP);
+    expected.put(SqlRequestType.GET_RESULT_CHUNKS, RetryClass.IDEMPOTENT);
     // Thrift
-    expected.put(SqlRequestType.OPEN_SESSION, true);
-    expected.put(SqlRequestType.GET_OPERATION_STATUS, true);
-    expected.put(SqlRequestType.FETCH_RESULTS, false);
-    expected.put(SqlRequestType.GET_RESULT_SET_METADATA, true);
-    expected.put(SqlRequestType.CANCEL_OPERATION, true);
-    expected.put(SqlRequestType.CLOSE_OPERATION, true);
-    expected.put(SqlRequestType.GET_CATALOGS, true);
-    expected.put(SqlRequestType.GET_SCHEMAS, true);
-    expected.put(SqlRequestType.GET_TABLES, true);
-    expected.put(SqlRequestType.GET_COLUMNS, true);
-    expected.put(SqlRequestType.GET_FUNCTIONS, true);
-    expected.put(SqlRequestType.GET_PRIMARY_KEYS, true);
-    expected.put(SqlRequestType.GET_CROSS_REFERENCE, true);
-    expected.put(SqlRequestType.GET_TYPE_INFO, true);
-    expected.put(SqlRequestType.GET_TABLE_TYPES, true);
+    expected.put(SqlRequestType.OPEN_SESSION, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_OPERATION_STATUS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.FETCH_RESULTS, RetryClass.NON_IDEMPOTENT);
+    expected.put(SqlRequestType.GET_RESULT_SET_METADATA, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.CANCEL_OPERATION, RetryClass.CLEANUP);
+    expected.put(SqlRequestType.CLOSE_OPERATION, RetryClass.CLEANUP);
+    expected.put(SqlRequestType.GET_CATALOGS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_SCHEMAS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_TABLES, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_COLUMNS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_FUNCTIONS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_PRIMARY_KEYS, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_CROSS_REFERENCE, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_TYPE_INFO, RetryClass.IDEMPOTENT);
+    expected.put(SqlRequestType.GET_TABLE_TYPES, RetryClass.IDEMPOTENT);
 
     assertEquals(SqlRequestType.values().length, expected.size(), "every type is classified");
     expected.forEach(
-        (type, idempotent) -> assertEquals(idempotent, type.isIdempotent(), "" + type));
+        (type, retryClass) -> {
+          assertEquals(retryClass, type.retryClass(), "" + type);
+          assertEquals(retryClass != RetryClass.NON_IDEMPOTENT, type.isIdempotent(), "" + type);
+        });
   }
 
   @Test

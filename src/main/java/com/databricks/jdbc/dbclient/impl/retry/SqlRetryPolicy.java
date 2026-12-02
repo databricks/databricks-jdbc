@@ -45,6 +45,25 @@ public final class SqlRetryPolicy {
   static final long DEFAULT_MAX_WAIT_MILLIS = 60_000L;
   static final int DEFAULT_MAX_RETRIES = 5;
 
+  // Best-effort cleanup fails within seconds during an outage, close to main's single attempt.
+  static final int CLEANUP_MAX_RETRIES = 2;
+  static final long CLEANUP_MAX_WAIT_MILLIS = 2_000L;
+  static final long CLEANUP_BUDGET_MILLIS = 5_000L;
+
+  /** Strategy and limits shared by a group of request types. */
+  public enum RetryClass {
+    /** Idempotent requests: the full policy. */
+    IDEMPOTENT,
+    /**
+     * Idempotent best-effort cleanup (close, cancel): at most {@link #CLEANUP_MAX_RETRIES} retries,
+     * waits capped at {@link #CLEANUP_MAX_WAIT_MILLIS}, within {@link #CLEANUP_BUDGET_MILLIS} in
+     * total.
+     */
+    CLEANUP,
+    /** Requests that may have run on the server: retried only when it is known they did not. */
+    NON_IDEMPOTENT
+  }
+
   private static final Set<Integer> NON_RETRYABLE_STATUSES =
       Collections.unmodifiableSet(
           new HashSet<>(
@@ -192,11 +211,11 @@ public final class SqlRetryPolicy {
   /** Wait before retry number {@code attempt} (1-based), including jitter. */
   @VisibleForTesting
   long backoffMillis(int attempt, String retryAfter) {
-    return backoffMillis(attempt, parseRetryAfterMillis(retryAfter));
+    return backoffMillis(attempt, parseRetryAfterMillis(retryAfter), maxWaitMillis);
   }
 
-  private long backoffMillis(int attempt, Long retryAfterMillis) {
-    long ceiling = Math.max(maxWaitMillis, minWaitMillis);
+  private long backoffMillis(int attempt, Long retryAfterMillis, long maxWait) {
+    long ceiling = Math.max(maxWait, minWaitMillis);
     long base =
         retryAfterMillis != null
             ? Math.min(Math.max(retryAfterMillis, minWaitMillis), ceiling)
@@ -296,7 +315,9 @@ public final class SqlRetryPolicy {
       boolean countCapped,
       Long retryAfterMillis,
       String failure) {
-    if (countCapped && attempts.cappedRetries >= maxRetries) {
+    boolean cleanup = attempts.type.retryClass() == RetryClass.CLEANUP;
+    if ((countCapped && attempts.cappedRetries >= maxRetries)
+        || (cleanup && attempts.retries >= CLEANUP_MAX_RETRIES)) {
       LOGGER.warn(
           "{} failed with {} after {} retries; retry limit reached",
           attempts.type,
@@ -308,7 +329,24 @@ public final class SqlRetryPolicy {
     long attemptMillis = Math.max(0L, (now - attempts.attemptStartNanos) / 1_000_000L);
     long spent = attempts.spentMillis[budgetClass.ordinal()] + attemptMillis;
     long budgetMillis = budgetMillis(budgetClass);
-    long wait = backoffMillis(attempts.retries + 1, retryAfterMillis);
+    long wait =
+        backoffMillis(
+            attempts.retries + 1,
+            retryAfterMillis,
+            cleanup ? Math.min(CLEANUP_MAX_WAIT_MILLIS, maxWaitMillis) : maxWaitMillis);
+    if (cleanup) {
+      long total = attempts.totalSpentMillis() + attemptMillis;
+      if (total + wait > CLEANUP_BUDGET_MILLIS) {
+        LOGGER.warn(
+            "{} failed with {} after {} retries; {} ms spent of the {} ms cleanup retry budget",
+            attempts.type,
+            failure,
+            attempts.retries,
+            total,
+            CLEANUP_BUDGET_MILLIS);
+        return STOP;
+      }
+    }
     if (spent + wait > budgetMillis) {
       LOGGER.warn(
           "{} failed with {} after {} retries; {} ms spent of its {} ms retry timeout",
@@ -378,6 +416,14 @@ public final class SqlRetryPolicy {
 
     public SqlRequestType type() {
       return type;
+    }
+
+    private long totalSpentMillis() {
+      long total = 0;
+      for (long spent : spentMillis) {
+        total += spent;
+      }
+      return total;
     }
 
     public int retries() {
