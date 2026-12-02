@@ -862,8 +862,7 @@ public class ArrowResultTest {
     ResultData resultData = new ResultData().setExternalLinks(getChunkLinks(0L, 0L, false));
 
     ArrowResult result =
-        new ArrowResult(
-            resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient);
+        new ArrowResult(resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient);
     try {
       assertInstanceOf(StreamingChunkProvider.class, result.getChunkProvider());
     } finally {
