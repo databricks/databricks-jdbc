@@ -136,7 +136,9 @@ public final class ArrowUtil {
       throw arrowBatchError("missing schema");
     }
     if (resultSchema.getColumns() == null) {
-      if (Long.valueOf(0L).equals(resultSchema.getColumnCount())) {
+      // Proto3 JSON omits a zero column_count, so a missing count also means zero columns.
+      if (resultSchema.getColumnCount() == null
+          || Long.valueOf(0L).equals(resultSchema.getColumnCount())) {
         return new Schema(new ArrayList<>());
       }
       throw arrowBatchError("missing schema columns");

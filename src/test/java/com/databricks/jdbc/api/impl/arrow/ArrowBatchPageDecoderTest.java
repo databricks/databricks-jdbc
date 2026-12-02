@@ -69,6 +69,26 @@ class ArrowBatchPageDecoderTest {
   }
 
   @Test
+  void reusesDerivedSchemaAfterMetadataRewritesTimestampNtzTypeText() throws Exception {
+    ColumnInfo ntzColumn =
+        new ColumnInfo().setName("ntz").setPosition(0L).setTypeText("TIMESTAMP_NTZ");
+    ResultManifest manifest =
+        manifest()
+            .setArrowSchema(null)
+            .setSchema(
+                new ResultSchema()
+                    .setColumnCount(1L)
+                    .setColumns(Collections.singletonList(ntzColumn)));
+    ArrowBatchPageDecoder decoder = new ArrowBatchPageDecoder(manifest);
+
+    decoder.decode(new ResultData().setNextChunkIndex(1L)).releaseChunk();
+    // EnableTimestampNtzTypeName=0 metadata rewrites the shared column info like this.
+    ntzColumn.setTypeText("TIMESTAMP");
+
+    decoder.decode(new ResultData()).releaseChunk();
+  }
+
+  @Test
   void prefersRawArrowSchemaWhenPresent() throws Exception {
     ResultManifest manifest =
         manifest()

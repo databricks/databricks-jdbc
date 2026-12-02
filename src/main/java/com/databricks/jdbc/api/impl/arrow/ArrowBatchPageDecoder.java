@@ -20,8 +20,22 @@ import java.util.List;
 final class ArrowBatchPageDecoder implements PageDecoder {
   private final ResultManifest resultManifest;
 
+  /**
+   * Schema serialized on the first page. Result-set metadata may later rewrite the shared column
+   * infos (e.g. TIMESTAMP_NTZ type text with EnableTimestampNtzTypeName=0), so later pages must not
+   * re-derive it.
+   */
+  private byte[] serializedSchema;
+
   ArrowBatchPageDecoder(ResultManifest resultManifest) {
     this.resultManifest = resultManifest;
+  }
+
+  private synchronized byte[] getSerializedSchema() throws DatabricksParsingException {
+    if (serializedSchema == null) {
+      serializedSchema = getSerializedResultManifestSchema(resultManifest);
+    }
+    return serializedSchema;
   }
 
   @Override
@@ -31,9 +45,7 @@ final class ArrowBatchPageDecoder implements PageDecoder {
     try {
       List<ArrowBatch> decompressed =
           decompressArrowBatches(arrowBatches, resultManifest.getResultCompression());
-      InputStream stream =
-          createArrowBatchByteStream(
-              getSerializedResultManifestSchema(resultManifest), decompressed);
+      InputStream stream = createArrowBatchByteStream(getSerializedSchema(), decompressed);
       return ArrowResultChunk.builder().withInputStream(stream, pageRows).build();
     } catch (DatabricksSQLException e) {
       // Preserve specific error codes (e.g. DECOMPRESSION_ERROR) from helpers.

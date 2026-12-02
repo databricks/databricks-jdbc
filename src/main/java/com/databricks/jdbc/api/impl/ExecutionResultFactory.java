@@ -57,6 +57,12 @@ class ExecutionResultFactory {
     }
     if (manifest.getFormat() == Format.ARROW_BATCH) {
       ResultSchema schema = manifest.getSchema();
+      // Proto3 JSON omits a zero column_count, so a zero-column result may arrive as "schema: {}".
+      if (schema != null
+          && schema.getColumnCount() == null
+          && (schema.getColumns() == null || schema.getColumns().isEmpty())) {
+        schema.setColumnCount(0L);
+      }
       if (schema == null
           || schema.getColumnCount() == null
           || (schema.getColumnCount() > 0 && schema.getColumns() == null)) {
