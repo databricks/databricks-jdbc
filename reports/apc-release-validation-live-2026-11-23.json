@@ -1,7 +1,6 @@
 {
   "date": "2026-11-23",
-  "retest_date": "2026-12-02",
-  "driver_commit": "8e2bbd1cea83c6dbfc61c0642ba69da7e668a0bc",
+  "driver_commit": "854809f5caee6ff05d20213016dcc2fb6c3f4b8e",
   "target": {
     "profile": "benchmarking-staging-aws-us-west-2",
     "region": "aws-us-west-2-staging",
@@ -10,15 +9,13 @@
   },
   "results": {
     "routing_default": {
-      "environment": "staging_flag_off",
       "protocol": "THRIFT",
       "select_one": "PASS"
     },
     "routing_explicit_sea": {
-      "environment": "dogfood_flag_on",
       "client": "DatabricksSdkClient",
       "session_id_present": true,
-      "connection_id": "PASS_APC_COMPOUND_ID",
+      "connection_id": "FAIL_NPE",
       "select_one": "PASS"
     },
     "routing_explicit_thrift": {
@@ -112,12 +109,7 @@
       "attachment": true,
       "columnar_data": false,
       "native_metadata_result": true,
-      "latest_retest": {
-        "outcome": "FAIL_INVALID_DISPOSITION",
-        "requested_disposition": "INLINE",
-        "required_disposition": "INLINE_OR_EXTERNAL_LINKS"
-      },
-      "outcome": "FAIL_LATEST_STACK"
+      "outcome": "PASS_ARROW_VARIANT"
     },
     "metadata_thrift": {
       "catalog_rows": 51,
@@ -236,8 +228,8 @@
       "client": "DatabricksThriftServiceClient",
       "select_one": "PASS"
     },
-    "catalog_pattern_with_use_thrift_zero_staging": {
-      "client": "DatabricksThriftServiceClient",
+    "catalog_pattern_explicit_sea_staging": {
+      "client": "DatabricksSdkClient",
       "select_one": "PASS"
     },
     "safe_flag": {
@@ -275,10 +267,7 @@
       "outcome": "FAIL_SESSION_STRING_EXPOSURE"
     },
     "connection_close_targeting": {
-      "connection_id_shape": "PASS",
-      "select_one": "PASS",
-      "close_by_id": "PASS",
-      "outcome": "PASS"
+      "outcome": "FAIL_CONNECTION_ID_CONSTRUCTION"
     },
     "heartbeat": {
       "enabled": true,
