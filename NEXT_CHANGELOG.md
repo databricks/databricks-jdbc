@@ -7,6 +7,7 @@
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
 
 ### Updated
+- SEA CreateSession now honors wall-clock `TemporarilyUnavailableRetryTimeout` (default 900 s) for HTTP 503 and `RateLimitRetryTimeout` (default 120 s) for HTTP 429, failing with `CONNECTION_ERROR` / `RATE_LIMIT_EXCEEDED` on exhaustion instead of stopping after four SDK attempts. Setting `TemporarilyUnavailableRetry=0` / `RateLimitRetry=0` now disables these retries; previously, those opt-outs were ignored and four attempts were made.
 - Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
 - Updated bundled Commons Codec to 1.23.0 to address CVE-2026-119078.
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
@@ -31,7 +32,6 @@
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
-- SEA connections now retry CreateSession HTTP 503 until `TemporarilyUnavailableRetryTimeout` (default 900 s) and HTTP 429 until `RateLimitRetryTimeout` (default 120 s) of elapsed time from the first response of each status, including responses without `Retry-After`, instead of stopping after four SDK attempts. During an outage, `getConnection` can block that long; `loginTimeout` does not bound this wait. Disable these retries with `TemporarilyUnavailableRetry=0` / `RateLimitRetry=0`, or choose smaller timeouts. Malformed timeouts for enabled retries fail validation before CreateSession is sent. Exhausted CreateSession retries now produce `DatabricksSQLException` (`CONNECTION_ERROR`) for 503 or `DatabricksRateLimitException` (`RATE_LIMIT_EXCEEDED`) for 429 in the connection failure's cause chain instead of the raw SDK `DatabricksException`.
 
 ---
 *Note: When making changes, please add your change under the appropriate section

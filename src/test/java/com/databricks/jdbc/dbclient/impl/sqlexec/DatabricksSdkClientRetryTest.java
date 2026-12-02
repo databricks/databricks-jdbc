@@ -352,8 +352,21 @@ class DatabricksSdkClientRetryTest {
     "429, false, RateLimitRetry",
     "503, false, TemporarilyUnavailableRetry"
   })
-  void disabledRetriesArePreserved(int status, boolean sdkDisabled, String option)
+  void createSessionRetriesHonorSdkAndPerTypeOptOuts(int status, boolean sdkDisabled, String option)
       throws Exception {
+    AtomicInteger baselineAttempts = new AtomicInteger();
+    ApiClient baseline =
+        new ApiClient.Builder()
+            .withDatabricksConfig(
+                config(status, baselineAttempts, Integer.MAX_VALUE, "0")
+                    .setDisableRetries(sdkDisabled))
+            .build();
+    assertThrows(
+        DatabricksException.class,
+        () ->
+            baseline.execute(
+                new Request("POST", "/api/2.0/sql/warehouses/warehouse/sessions"), Void.class));
+    assertEquals(sdkDisabled ? 1 : 4, baselineAttempts.get());
     AtomicInteger attempts = new AtomicInteger();
     DatabricksConfig config =
         config(status, attempts, Integer.MAX_VALUE).setDisableRetries(sdkDisabled);
