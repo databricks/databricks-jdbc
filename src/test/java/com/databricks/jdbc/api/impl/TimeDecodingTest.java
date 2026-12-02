@@ -20,11 +20,15 @@ import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.stream.Stream;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.*;
 import org.apache.arrow.vector.BigIntVector;
@@ -35,7 +39,9 @@ import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class TimeDecodingTest {
@@ -311,30 +317,56 @@ class TimeDecodingTest {
             "STRUCT<at:TIME(6),inner:STRUCT<at:TIME(6)>>"));
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"UTC", "Asia/Tokyo", "America/Los_Angeles"})
-  void getTimeWithCalendarKeepsMilliseconds(String zone) throws Exception {
+  /**
+   * JVM zones ahead of, at and behind UTC. TIMESTAMP values are at or after the epoch; the last one
+   * is 123 ms after it in each zone. Earlier TIMESTAMP values still lose a second in {@code
+   * TimestampConverter.toTime}.
+   */
+  static Stream<Arguments> calendarTimes() {
+    Map<String, String> epoch = new LinkedHashMap<>();
+    epoch.put("UTC", "1970-01-01 00:00:00.123");
+    epoch.put("Asia/Tokyo", "1970-01-01 09:00:00.123");
+    epoch.put("America/Los_Angeles", "1969-12-31 16:00:00.123");
+    List<Arguments> cases = new ArrayList<>();
+    for (Map.Entry<String, String> zone : epoch.entrySet()) {
+      for (String clock :
+          Arrays.asList("00:00:00", "01:02:03.123", "00:30:00.5", "12:00:00.250", "23:59:59.999")) {
+        cases.add(Arguments.of(zone.getKey(), "TIME(6)", clock));
+      }
+      for (String type : Arrays.asList("TIMESTAMP", "TIMESTAMP_NTZ")) {
+        for (String clock : Arrays.asList("01:02:03.123", "00:30:00.5", "12:00:00.250")) {
+          cases.add(Arguments.of(zone.getKey(), type, "2024-01-02 " + clock));
+        }
+        cases.add(Arguments.of(zone.getKey(), type, zone.getValue()));
+      }
+      for (String type : Arrays.asList("TIME(6)", "TIMESTAMP", "TIMESTAMP_NTZ")) {
+        cases.add(Arguments.of(zone.getKey(), type, null));
+      }
+    }
+    return cases.stream();
+  }
+
+  @ParameterizedTest(name = "{0} {1} {2}")
+  @MethodSource("calendarTimes")
+  void getTimeWithCalendarKeepsMilliseconds(String zone, String type, String value)
+      throws Exception {
     TimeZone original = TimeZone.getDefault();
     try {
       TimeZone.setDefault(TimeZone.getTimeZone(zone));
-      for (String clock : Arrays.asList("01:02:03.123", "00:30:00.5", "12:00:00.250")) {
-        try (DatabricksResultSet result =
-            TimeFixtures.inlineResult("TIME(6)", clock, false, false)) {
-          assertTrue(result.next());
-          Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
-          long unchanged = calendar.getTimeInMillis();
+      try (DatabricksResultSet result = TimeFixtures.inlineResult(type, value, false, false)) {
+        assertTrue(result.next());
+        Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        long unchanged = calendar.getTimeInMillis();
+        if (value == null) {
+          assertNull(result.getTime(1, calendar));
+          assertNull(result.getTime("clock", calendar));
+        } else {
+          String clock = value.substring(value.indexOf(' ') + 1);
           long expected = LocalTime.parse(clock).toNanoOfDay() / 1_000_000;
           assertEquals(expected, result.getTime(1, calendar).getTime());
           assertEquals(expected, result.getTime("clock", calendar).getTime());
-          assertEquals(unchanged, calendar.getTimeInMillis());
         }
-        try (DatabricksResultSet result =
-            TimeFixtures.inlineResult("TIMESTAMP", "2024-01-02 " + clock, false, false)) {
-          assertTrue(result.next());
-          assertEquals(
-              LocalTime.parse(clock).toNanoOfDay() / 1_000_000,
-              result.getTime(1, Calendar.getInstance(TimeZone.getTimeZone("UTC"))).getTime());
-        }
+        assertEquals(unchanged, calendar.getTimeInMillis());
       }
     } finally {
       TimeZone.setDefault(original);
