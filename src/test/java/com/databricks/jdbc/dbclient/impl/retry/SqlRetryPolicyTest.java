@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.databricks.jdbc.api.impl.DatabricksConnectionContextFactory;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy.RetryClass;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
@@ -169,7 +170,37 @@ class SqlRetryPolicyTest {
                 "This is usually a temporary error during hostname resolution"),
             true,
             true),
-        Arguments.of(new SSLHandshakeException("Remote host terminated the handshake"), true, true),
+        // The server closed the connection mid-handshake.
+        Arguments.of(
+            withCause(
+                new SSLHandshakeException("Remote host terminated the handshake"),
+                new EOFException("SSL peer shut down incorrectly")),
+            true,
+            true),
+        Arguments.of(
+            new SSLHandshakeException("Remote host closed connection during handshake"),
+            true,
+            true),
+        Arguments.of(
+            withCause(new SSLHandshakeException("handshake failed"), new EOFException()),
+            true,
+            true),
+        // Locally raised or fatal-alert handshake failures are configuration errors.
+        Arguments.of(
+            new SSLHandshakeException(
+                "No appropriate protocol (protocol is disabled or cipher suites are inappropriate)"),
+            false,
+            false),
+        Arguments.of(
+            new SSLHandshakeException("Received fatal alert: handshake_failure"), false, false),
+        Arguments.of(
+            new SSLHandshakeException("Received fatal alert: protocol_version"), false, false),
+        Arguments.of(
+            withCause(
+                new IOException("TLS setup failed"),
+                new SSLHandshakeException("Received fatal alert: handshake_failure")),
+            false,
+            false),
         Arguments.of(new SocketTimeoutException("Read timed out"), true, false),
         Arguments.of(
             new NoHttpResponseException("The target server failed to respond"), true, false),
@@ -347,6 +378,18 @@ class SqlRetryPolicyTest {
     assertEquals(STOP, policy.delayAfterStatus(unavailable, 502, null));
     assertEquals(STOP, policy.delayAfterException(custom, new ConnectException()));
     assertEquals(25, unavailable.retries());
+  }
+
+  @Test
+  void otherStatusesWithRetryAfterStayCapped() {
+    SqlRetryPolicy policy = policy();
+    for (int status : new int[] {500, 502, 504}) {
+      SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+      for (int retry = 1; retry <= 5; retry++) {
+        assertNotEquals(STOP, policy.delayAfterStatus(attempts, status, "1"), status + " " + retry);
+      }
+      assertEquals(STOP, policy.delayAfterStatus(attempts, status, "1"), "HTTP " + status);
+    }
   }
 
   @Test

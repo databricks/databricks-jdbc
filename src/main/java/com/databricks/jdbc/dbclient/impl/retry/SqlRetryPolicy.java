@@ -4,6 +4,7 @@ import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.google.common.annotations.VisibleForTesting;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
@@ -77,6 +78,11 @@ public final class SqlRetryPolicy {
           "timed out",
           "server failure",
           "servfail");
+  // The peer closed the connection mid-handshake (JDK 11+ and JDK 8 wording). Other handshake
+  // failures, such as a fatal alert or no common protocol, are permanent.
+  private static final List<String> TRANSIENT_HANDSHAKE_MARKERS =
+      Arrays.asList(
+          "remote host terminated the handshake", "remote host closed connection during handshake");
   private static final int MAX_CAUSE_DEPTH = 16;
 
   /** Failure classes with separate time budgets. */
@@ -164,8 +170,8 @@ public final class SqlRetryPolicy {
         customCode
             ? BudgetClass.CUSTOM_CODES
             : status == 429 ? BudgetClass.RATE_LIMIT : BudgetClass.TEMPORARILY_UNAVAILABLE;
-    // Server-directed retries and custom codes keep main's time-only budgets.
-    boolean countCapped = !customCode && !hasRetryAfter;
+    // Server-directed 429/503 retries and custom codes keep main's time-only budgets.
+    boolean countCapped = !customCode && !(hasRetryAfter && (status == 429 || status == 503));
     return nextDelay(attempts, budgetClass, countCapped, retryAfterMillis, "HTTP " + status);
   }
 
@@ -201,7 +207,10 @@ public final class SqlRetryPolicy {
   }
 
   public boolean isRetryableException(SqlRequestType type, Throwable error) {
-    if (error == null || isCertificateVerificationFailure(error) || isPermanentDnsFailure(error)) {
+    if (error == null
+        || isCertificateVerificationFailure(error)
+        || isPermanentDnsFailure(error)
+        || isPermanentHandshakeFailure(error)) {
       return false;
     }
     if (isConnectFailure(error)) {
@@ -303,7 +312,39 @@ public final class SqlRetryPolicy {
           || cause instanceof PortUnreachableException
           || cause instanceof ConnectTimeoutException
           || cause instanceof UnknownHostException
-          || cause instanceof SSLHandshakeException) {
+          || (cause instanceof SSLHandshakeException && isPeerClosedHandshake(cause))) {
+        return true;
+      }
+      cause = cause.getCause();
+    }
+    return false;
+  }
+
+  @VisibleForTesting
+  static boolean isPermanentHandshakeFailure(Throwable error) {
+    Throwable cause = error;
+    for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
+      if (cause instanceof SSLHandshakeException) {
+        return !isPeerClosedHandshake(cause);
+      }
+      cause = cause.getCause();
+    }
+    return false;
+  }
+
+  private static boolean isPeerClosedHandshake(Throwable handshakeFailure) {
+    String message =
+        handshakeFailure.getMessage() == null
+            ? ""
+            : handshakeFailure.getMessage().toLowerCase(Locale.ROOT);
+    for (String marker : TRANSIENT_HANDSHAKE_MARKERS) {
+      if (message.contains(marker)) {
+        return true;
+      }
+    }
+    Throwable cause = handshakeFailure.getCause();
+    for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
+      if (cause instanceof EOFException) {
         return true;
       }
       cause = cause.getCause();
@@ -407,7 +448,7 @@ public final class SqlRetryPolicy {
     private final long[] spentMillis = new long[BudgetClass.values().length];
     private long attemptStartNanos;
     private int retries;
-    // Retries without a server Retry-After or custom code; only these count toward the cap.
+    // Retries that count toward the cap: all but custom codes and 429/503 with Retry-After.
     private int cappedRetries;
 
     Attempts(SqlRequestType type, long startNanos) {

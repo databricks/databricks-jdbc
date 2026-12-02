@@ -39,14 +39,17 @@ total. Closing during an outage therefore fails within seconds, close to main's 
 |---|---|---|
 | HTTP status | every status >= 400 except 400, 401, 403, 404, 405, 409–416 | 429; 503 only with a valid `Retry-After` |
 | Network error | connect, timeout and other request I/O errors | connect failures only (the request never reached the server) |
-| Never | certificate verification failures, unknown host, interrupted or aborted I/O | same |
+| Never | certificate verification and other permanent TLS handshake failures, unknown host, interrupted or aborted I/O | same |
 
 Connect failures are `ConnectException`, `NoRouteToHostException`, `PortUnreachableException`,
-Apache `ConnectTimeoutException` (including pool lease timeouts), non-certificate
-`SSLHandshakeException`, and an `UnknownHostException` whose message reports a temporary resolver
+Apache `ConnectTimeoutException` (including pool lease timeouts), an `SSLHandshakeException`
+where the server closed the connection ("Remote host terminated the handshake", or an
+`EOFException` cause), and an `UnknownHostException` whose message reports a temporary resolver
 failure ("Temporary failure in name resolution", "try again"). Any other `UnknownHostException`
 is permanent, including the JDK negative-cache form that carries only the host name and musl's
-"Name does not resolve". Certificate failures are any cause that is a `CertificateException`,
+"Name does not resolve". Any other `SSLHandshakeException`, such as a fatal `handshake_failure` or `protocol_version`
+alert or "No appropriate protocol", is a client configuration error and fails at once, as on
+main. Certificate failures are any cause that is a `CertificateException`,
 `CertPathValidatorException`, `CertPathBuilderException` or `SSLPeerUnverifiedException`.
 
 A valid `Retry-After` is one that parses as delta seconds or an HTTP-date. An empty or malformed
@@ -64,7 +67,7 @@ plus the next wait fits its budget, so a 429 after long 503 waits still has its 
 |---|---|---|
 | 429 | `RateLimitRetryTimeout` (120 s) | 5, unless the response has a valid `Retry-After` |
 | status in `ApiRetriableHttpCodes` | `ApiRetryTimeout` (300 s) | none |
-| any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response has a valid `Retry-After` |
+| any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response is a 503 with a valid `Retry-After` |
 
 Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s per wait, and 5 s
 of attempts and waits in total.
@@ -78,10 +81,10 @@ of attempts and waits in total.
   existing per-status parameters, each counting only time spent on its class.
   `TemporarilyUnavailableRetryTimeout` (default 900 s) covers 502/503/504, as ERRORRECOV-012
   expects, and every other transient failure.
-- **Retry count.** The kernel caps every request at 5 retries. JDBC applies the cap only to
-  retries without `Retry-After`. Server-directed 429/503 retries and `ApiRetriableHttpCodes` stay
-  bounded by time alone, as on main. Otherwise a 900 s warehouse-start wait would end after
-  about 5 retries.
+- **Retry count.** The kernel caps every request at 5 retries. JDBC exempts 429 and 503
+  responses with a valid `Retry-After`, and `ApiRetriableHttpCodes`, which stay bounded by time
+  alone, as on main. Otherwise a 900 s warehouse-start wait would end after about 5 retries.
+  Other statuses count toward the cap even with `Retry-After`.
 - **Cleanup budget.** The kernel gives close and cancel the full idempotent policy. JDBC caps them
   at 2 retries within about 5 s. Main made a single attempt, and a full budget would hold
   `Connection.close()` or `Statement.close()` for over a minute per request during an outage.
