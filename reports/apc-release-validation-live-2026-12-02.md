@@ -17,7 +17,7 @@ ID is recorded.
 | Runtime | `19.x-photon-scala2.13` |
 | APC cluster | `RUNNING` |
 | Warehouse | Temporary standard and Real-Time warehouses deleted; dogfood AC20 warehouse retained |
-| Driver under test | `8e2bbd1cea83c6dbfc61c0642ba69da7e668a0bc` |
+| Driver under test | `a06d222f7cb9aa43c7f66c72158ee353c06460b8` |
 
 ## AC1–AC29 matrix
 
@@ -27,7 +27,7 @@ ID is recorded.
 | AC2 | **PASS** | On flag-ON dogfood, APC SEA opened a session and `SELECT 1` passed; explicit Thrift control passed. |
 | AC3 | **PASS** | Latest-stack retest: SEA execute and `Connection.getConnectionId()` passed with the required `a\|orgId\|clusterId\|sessionId` shape, and `Driver.closeConnection` closed that serialized session successfully. |
 | AC4 | **PASS** | Ten JDBC values and classes matched Thrift exactly. |
-| AC5 | **FAIL** | Latest-stack metadata calls fail before returning rows: the driver sends APC metadata with `disposition=INLINE`, while the server now requires `INLINE_OR_EXTERNAL_LINKS` for every APC statement. |
+| AC5 | **PASS** | After fixing APC metadata to use `INLINE_OR_EXTERNAL_LINKS`, the latest-stack retest returned catalogs/schemas/tables/columns successfully using `ARROW_STREAM` attachments and the expected metadata headers. |
 | AC6 | **PASS** | Prepared scalar BIGINT and STRING binds returned expected values on SEA and Thrift. |
 | AC7 | **BLOCKED** | Arrow-unavailable routing requires an AIX/PowerPC host and cannot be injected from this client. |
 | AC8 | **PARTIAL** | With cloud download disabled, `UseBoundedSeaApi=0/1` selected SEA with `cloud_fetch=false` and bounded mode false/true respectively; `SELECT 1` passed. Inline-only multi-page validation remains gated by SC-258787. |
@@ -38,7 +38,7 @@ ID is recorded.
 | AC13 | **PASS** | SEA and Thrift returned identical type codes and classes for BOOLEAN, TINYINT, SMALLINT, INT, BIGINT, FLOAT, DOUBLE, DECIMAL, DATE, and TIMESTAMP. |
 | AC14 | **PASS** | SEA and Thrift each returned 100,000 ordered rows with identical checksum, with direct results both enabled and disabled. |
 | AC15 | **PASS** | One-row and empty-result schema passed; `SET spark.sql.ansi.enabled` returned a two-column row on both SEA and Thrift. |
-| AC16 | **FAIL** | The prior DBR 18 `COLUMN_BASED_SET` and DBR 19 `ARROW_STREAM` evidence passed, but the latest-stack dogfood retest cannot reach decoding because APC metadata is rejected for using `disposition=INLINE` instead of `INLINE_OR_EXTERNAL_LINKS`. |
+| AC16 | **PASS** | The latest DBR 19 retest returned `ARROW_STREAM` attachments for all four metadata operations; the prior DBR 18 run returned `COLUMN_BASED_SET` with `columnar_data`. Both layouts produced the expected JDBC results. |
 | AC17 | **PASS** | `EnableNativeBatching=1` inserted three parameter sets, returned three count entries, and persisted three rows. Scratch schema cleanup passed. |
 | AC18 | **PASS** | `setQueryTimeout(1)` raised `DatabricksTimeoutException` on both routes. SEA reported `STATEMENT_EXECUTION_TIMEOUT`; Thrift reported `OPERATION_TIMEOUT_ERROR`. |
 | AC19 | **PASS** | `UseThriftClient=0` deferred APC routing to the server flag: staging flag-OFF selected Thrift and dogfood flag-ON selected SEA. `UseThriftClient=1` selected Thrift; all probes passed `SELECT 1`. |
@@ -72,12 +72,11 @@ ID is recorded.
 
 The compound ID now carries the APC compute target through the complete close-by-ID lifecycle.
 
-## Finding: APC metadata disposition regression
+## Finding: APC metadata disposition retest
 
-The latest cumulative stack still selects `INLINE` for APC metadata while selecting
-`INLINE_OR_EXTERNAL_LINKS` only for APC non-metadata queries with cloud fetch enabled. The live
-server rejects all tested metadata operations before decoding with: `disposition must be
-INLINE_OR_EXTERNAL_LINKS for all-purpose clusters`.
+The fixed cumulative stack uses `INLINE_OR_EXTERNAL_LINKS` for APC metadata. All four targeted
+metadata operations passed against dogfood with `ARROW_STREAM` attachments: catalogs returned
+5,171 rows, schemas and tables returned one row each, and columns returned eight rows.
 
 ## Finding: APC session diagnostics expose workspace ID
 
@@ -102,9 +101,9 @@ The rejection is local and prevents execution, but it does not meet the APC-spec
 
 | Outcome | Count |
 | --- | ---: |
-| PASS | 21 |
+| PASS | 23 |
 | PARTIAL | 1 |
-| FAIL | 4 |
+| FAIL | 2 |
 | SKIP | 0 |
 | BLOCKED | 3 |
 | NOT RUN | 0 |
@@ -126,5 +125,5 @@ The rejection is local and prevents execution, but it does not meet the APC-spec
 | Query execution and paging | 100k rows pass, direct results on/off | 100k rows pass, direct results on/off | Ordered row count and checksum match |
 | Types and values | Pass | Pass | Full parity for the ten-type live probe |
 | Parameters and batches | Scalar pass | Scalar and native batch pass | Complex rejection occurs locally but returns the wrong error contract |
-| Metadata | Prior 51/1/1/8 rows for catalogs/schemas/tables/columns | Latest retest rejected before rows due to APC `INLINE` disposition | Not at parity on the latest stack |
+| Metadata | Prior 51/1/1/8 rows for catalogs/schemas/tables/columns | Latest retest returned 5,171/1/1/8 rows with `ARROW_STREAM`; prior DBR 18 returned `columnar_data` | JDBC-visible parity and both response layouts pass |
 | Timeout and lifecycle | Timeout exception pass (`OPERATION_TIMEOUT_ERROR`) | Timeout exception pass (`STATEMENT_EXECUTION_TIMEOUT`) | Exception class parity; SQL state differs |

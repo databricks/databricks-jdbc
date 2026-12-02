@@ -1,7 +1,7 @@
 {
   "date": "2026-12-02",
   "baseline_date": "2026-11-23",
-  "driver_commit": "8e2bbd1cea83c6dbfc61c0642ba69da7e668a0bc",
+  "driver_commit": "a06d222f7cb9aa43c7f66c72158ee353c06460b8",
   "target": {
     "profile": "benchmarking-staging-aws-us-west-2",
     "region": "aws-us-west-2-staging",
@@ -99,7 +99,7 @@
     },
     "metadata_sea": {
       "runtime": "19.x-photon-scala2.13",
-      "catalog_rows": 51,
+      "catalog_rows": 5171,
       "schema_rows": 1,
       "table_rows": 1,
       "column_rows": 8,
@@ -113,11 +113,16 @@
       "columnar_data": false,
       "native_metadata_result": true,
       "latest_retest": {
-        "outcome": "FAIL_INVALID_DISPOSITION",
-        "requested_disposition": "INLINE",
-        "required_disposition": "INLINE_OR_EXTERNAL_LINKS"
+        "outcome": "PASS",
+        "requested_disposition": "INLINE_OR_EXTERNAL_LINKS",
+        "manifest_format": "ARROW_STREAM",
+        "attachment": true,
+        "catalog_rows": 5171,
+        "schema_rows": 1,
+        "table_rows": 1,
+        "column_rows": 8
       },
-      "outcome": "FAIL_LATEST_STACK"
+      "outcome": "PASS_ARROW_VARIANT"
     },
     "metadata_thrift": {
       "catalog_rows": 51,
