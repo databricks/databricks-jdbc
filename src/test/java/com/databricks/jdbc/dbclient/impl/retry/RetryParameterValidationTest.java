@@ -60,6 +60,19 @@ class RetryParameterValidationTest {
 
   @ParameterizedTest(name = "UseThriftClient={0}")
   @ValueSource(strings = {"1", "0"})
+  void nonNumericCustomCodesAreStillIgnored(String useThrift) throws Exception {
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(
+            URL + "UseThriftClient=" + useThrift + ";ApiRetriableHttpCodes=502, typo",
+            new Properties());
+
+    SqlRetryPolicy policy = SqlRetryPolicy.from(context);
+    // 502 is retryable for ExecuteStatement only as a custom code.
+    assertTrue(policy.isRetryableStatus(SqlRequestType.EXECUTE_STATEMENT, 502, false));
+  }
+
+  @ParameterizedTest(name = "UseThriftClient={0}")
+  @ValueSource(strings = {"1", "0"})
   void timeoutsOfDisabledRetriesStayUnread(String useThrift) throws Exception {
     IDatabricksConnectionContext context =
         DatabricksConnectionContext.parse(

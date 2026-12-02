@@ -204,6 +204,16 @@ public class ValidationUtil {
       validateIntegerParameter(parameters, DatabricksJdbcUrlParams.RATE_LIMIT_RETRY_TIMEOUT);
     }
     String codes = parameterValue(parameters, DatabricksJdbcUrlParams.API_RETRIABLE_HTTP_CODES);
+    // Non-numeric entries have always been ignored; rejecting them would break working URLs.
+    for (String token : codes.split(",")) {
+      String code = token.trim();
+      if (!code.isEmpty() && !code.matches("\\d+")) {
+        LOGGER.warn(
+            "Ignoring non-numeric {} entry '{}'",
+            DatabricksJdbcUrlParams.API_RETRIABLE_HTTP_CODES.getParamName(),
+            code);
+      }
+    }
     Set<Integer> customCodes;
     try {
       customCodes = StringUtil.parseIntegerSet(codes);

@@ -80,9 +80,11 @@ Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s p
 `ApiRetriableHttpCodes` makes its codes retryable for every request type.
 
 Each client builds its policy once. The connection URL is validated when it is parsed: a
-malformed timeout or `ApiRetriableHttpCodes` fails the connection with `INPUT_VALIDATION_ERROR`
-naming the parameter. As in #1847, timeouts of disabled retries (`RateLimitRetryTimeout` with
-`RateLimitRetry=0`, `ApiRetryTimeout` without `ApiRetriableHttpCodes`) are not read.
+malformed timeout, or an `ApiRetriableHttpCodes` code too large for an integer, fails the
+connection with `INPUT_VALIDATION_ERROR` naming the parameter. Non-numeric `ApiRetriableHttpCodes`
+entries are still ignored, as on main, but now log a warning. As in #1847, timeouts of disabled
+retries (`RateLimitRetryTimeout` with `RateLimitRetry=0`, `ApiRetryTimeout` without
+`ApiRetriableHttpCodes`) are not read.
 
 ## Differences from the kernel
 
