@@ -4,9 +4,142 @@ import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.apache.arrow.vector.types.TimeUnit;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
 
 /** Utility class for parsing metadata descriptions into structured type mappings. */
 public class MetadataParser {
+
+  static boolean mayContainTime(String metadata) {
+    if (metadata == null) {
+      return false;
+    }
+    boolean quoted = false;
+    for (int index = 0; index < metadata.length(); ) {
+      char ch = metadata.charAt(index);
+      if (ch == '`') {
+        if (quoted && index + 1 < metadata.length() && metadata.charAt(index + 1) == '`') {
+          index += 2;
+          continue;
+        }
+        quoted = !quoted;
+        index++;
+        continue;
+      }
+      if (quoted || !isIdentifierCharacter(ch)) {
+        index++;
+        continue;
+      }
+      int start = index;
+      while (index < metadata.length() && isIdentifierCharacter(metadata.charAt(index))) {
+        index++;
+      }
+      if (index - start != 4 || !metadata.regionMatches(true, start, "TIME", 0, 4)) {
+        continue;
+      }
+      int next = index;
+      while (next < metadata.length() && Character.isWhitespace(metadata.charAt(next))) {
+        next++;
+      }
+      if (next >= metadata.length() || metadata.charAt(next) != ':') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static final class TimeType {
+    static final TimeType NO_TIME = new TimeType();
+    final String metadata;
+    final boolean time;
+    final boolean containsTime;
+    final TimeUnit unit;
+    final Map<String, TimeType> children = new LinkedHashMap<>();
+    final String formattedMetadata;
+
+    private TimeType() {
+      metadata = null;
+      time = false;
+      containsTime = false;
+      unit = null;
+      formattedMetadata = null;
+    }
+
+    TimeType(String metadata, Field field) {
+      this(metadata, logicalPlan(metadata), field);
+    }
+
+    TimeType(ComplexTypePlan plan, Field field) {
+      this(plan.type, plan, field);
+    }
+
+    private static ComplexTypePlan logicalPlan(String metadata) {
+      try {
+        return ComplexTypePlan.of(metadata);
+      } catch (RuntimeException exception) {
+        return ComplexTypePlan.STRING;
+      }
+    }
+
+    private TimeType(String metadata, ComplexTypePlan plan, Field field) {
+      this.metadata = metadata;
+      this.time = plan.time;
+      this.containsTime = plan.containsTime;
+      this.unit =
+          field != null && field.getType() instanceof ArrowType.Time
+              ? ((ArrowType.Time) field.getType()).getUnit()
+              : null;
+      if (!containsTime) {
+        formattedMetadata = metadata;
+      } else if (time) {
+        formattedMetadata = "STRING";
+      } else if (plan.element != null) {
+        children.put("element", new TimeType(plan.element, child(field, 0)));
+        formattedMetadata = "ARRAY<" + children.get("element").formattedMetadata + ">";
+      } else if (plan.key != null) {
+        Field entries = child(field, 0);
+        children.put("key", new TimeType(plan.key, child(entries, 0)));
+        children.put("value", new TimeType(plan.value, child(entries, 1)));
+        formattedMetadata =
+            "MAP<"
+                + children.get("key").formattedMetadata
+                + ","
+                + children.get("value").formattedMetadata
+                + ">";
+      } else {
+        StringBuilder rewritten = new StringBuilder("STRUCT<");
+        for (Map.Entry<String, ComplexTypePlan> entry : plan.fields.entrySet()) {
+          Field childField = null;
+          if (field != null) {
+            for (Field candidate : field.getChildren()) {
+              if (candidate.getName().equals(entry.getKey())) {
+                childField = candidate;
+                break;
+              }
+            }
+          }
+          TimeType child = new TimeType(entry.getValue(), childField);
+          children.put(entry.getKey(), child);
+          if (rewritten.length() > "STRUCT<".length()) {
+            rewritten.append(',');
+          }
+          rewritten
+              .append('`')
+              .append(entry.getKey().replace("`", "``"))
+              .append("`:")
+              .append(child.formattedMetadata);
+        }
+        formattedMetadata = rewritten.append('>').toString();
+      }
+    }
+
+    private static Field child(Field field, int index) {
+      return field != null && field.getChildren().size() > index
+          ? field.getChildren().get(index)
+          : null;
+    }
+  }
 
   /**
    * Parses STRUCT metadata to extract field types.

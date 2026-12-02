@@ -3,10 +3,12 @@ package com.databricks.jdbc.api.impl;
 import com.databricks.jdbc.api.IDatabricksGeospatial;
 import com.databricks.jdbc.api.impl.converters.GeospatialConverter;
 import com.databricks.jdbc.api.impl.converters.JavaTimeConverter;
+import com.databricks.jdbc.api.impl.converters.TimeConverter;
 import com.databricks.jdbc.api.impl.converters.TimestampConverter;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.common.util.JsonUtil;
 import com.databricks.jdbc.common.util.WildcardUtil;
+import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.log.JdbcLogger;
@@ -49,6 +51,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.apache.arrow.vector.ValueVector;
+import org.apache.arrow.vector.types.pojo.Field;
 
 public class ComplexDataTypeParser {
 
@@ -64,6 +68,24 @@ public class ComplexDataTypeParser {
           .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES);
   private final boolean geoSpatialSupportEnabled;
   private final ZoneId timestampZone;
+
+  private final Field arrowField;
+  private volatile TimePlan timePlan;
+
+  private static final class TimePlan {
+    final String metadata;
+    final ComplexTypePlan logical;
+    final MetadataParser.TimeType physical;
+
+    TimePlan(String metadata, ComplexTypePlan logical, Field field) {
+      this.metadata = metadata;
+      this.logical = logical;
+      this.physical =
+          logical.containsTime
+              ? new MetadataParser.TimeType(logical, field)
+              : MetadataParser.TimeType.NO_TIME;
+    }
+  }
 
   public ComplexDataTypeParser() {
     this(true);
@@ -82,16 +104,49 @@ public class ComplexDataTypeParser {
    *     reported in it (see {@link #inTimestampZone}); {@code java.sql} values are unchanged.
    */
   public ComplexDataTypeParser(boolean geoSpatialSupportEnabled, ZoneId timestampZone) {
+    this(geoSpatialSupportEnabled, timestampZone, null);
+  }
+
+  ComplexDataTypeParser(boolean geoSpatialSupportEnabled, ZoneId timestampZone, Field arrowField) {
     this.geoSpatialSupportEnabled = geoSpatialSupportEnabled;
     this.timestampZone = timestampZone;
+    this.arrowField = arrowField;
+  }
+
+  public static ComplexDataTypeParser forArrow(
+      boolean geoSpatialSupportEnabled, ZoneId timestampZone, ValueVector vector) {
+    return new ComplexDataTypeParser(geoSpatialSupportEnabled, timestampZone, vector.getField());
+  }
+
+  private TimePlan timePlanFor(String metadata) {
+    TimePlan memo = timePlan;
+    if (memo == null || !java.util.Objects.equals(memo.metadata, metadata)) {
+      memo = new TimePlan(metadata, ComplexTypePlan.of(metadata), arrowField);
+      timePlan = memo;
+    }
+    return memo;
+  }
+
+  boolean hasTime(String metadata) {
+    return timePlanFor(metadata).logical.containsTime;
+  }
+
+  private JsonNode readTimeLeaves(String json, TimePlan plan)
+      throws IOException, DatabricksParsingException {
+    JsonNode node = readDecimalJson(json, plan.logical);
+    return plan.logical.containsTime ? timeLeavesAsText(node, plan.physical) : node;
   }
 
   public DatabricksArray parseJsonStringToDbArray(String json, String arrayMetadata)
       throws DatabricksParsingException {
     try {
-      JsonNode node = readDecimalJson(json, arrayMetadata);
+      TimePlan plan = timePlanFor(arrayMetadata);
+      JsonNode node = readTimeLeaves(json, plan);
       return parseToArray(node, arrayMetadata);
     } catch (IOException | NumberFormatException | ArithmeticException e) {
+      if (MetadataParser.mayContainTime(arrayMetadata)) {
+        throw invalidJson("array", e);
+      }
       throw new DatabricksParsingException(
           "Failed to parse JSON array from: " + json,
           e,
@@ -103,9 +158,13 @@ public class ComplexDataTypeParser {
   public DatabricksMap<String, Object> parseJsonStringToDbMap(String json, String mapMetadata)
       throws DatabricksParsingException {
     try {
-      JsonNode node = readDecimalJson(json, mapMetadata);
-      return parseToMap(node, mapMetadata);
+      TimePlan plan = timePlanFor(mapMetadata);
+      JsonNode node = readTimeLeaves(json, plan);
+      return parseToMap(node, mapMetadata, plan.logical);
     } catch (IOException | NumberFormatException | ArithmeticException e) {
+      if (MetadataParser.mayContainTime(mapMetadata)) {
+        throw invalidJson("map", e);
+      }
       throw new DatabricksParsingException(
           "Failed to parse JSON map from: " + json,
           e,
@@ -117,9 +176,13 @@ public class ComplexDataTypeParser {
   public DatabricksStruct parseJsonStringToDbStruct(String json, String structMetadata)
       throws DatabricksParsingException {
     try {
-      JsonNode node = readDecimalJson(json, structMetadata);
+      TimePlan plan = timePlanFor(structMetadata);
+      JsonNode node = readTimeLeaves(json, plan);
       return parseToStruct(node, structMetadata);
     } catch (IOException | NumberFormatException | ArithmeticException e) {
+      if (MetadataParser.mayContainTime(structMetadata)) {
+        throw invalidJson("struct", e);
+      }
       throw new DatabricksParsingException(
           "Failed to parse JSON struct from: " + json,
           e,
@@ -155,15 +218,19 @@ public class ComplexDataTypeParser {
 
   public DatabricksMap<String, Object> parseToMap(JsonNode node, String mapMetadata)
       throws DatabricksParsingException {
-    if (!mapMetadata.startsWith(DatabricksTypeUtil.MAP)) {
+    return parseToMap(node, mapMetadata, ComplexTypePlan.of(mapMetadata));
+  }
+
+  private DatabricksMap<String, Object> parseToMap(
+      JsonNode node, String mapMetadata, ComplexTypePlan plan) throws DatabricksParsingException {
+    if (plan.key == null) {
       throw new DatabricksParsingException(
           "Unexpected metadata format. Type is not a MAP: " + mapMetadata,
           DatabricksDriverErrorCode.JSON_PARSING_ERROR);
     }
     LOGGER.debug("Parsing map with metadata: {}", mapMetadata);
-    ComplexTypePlan plan = ComplexTypePlan.of(mapMetadata);
     Map<String, Object> rawMap = convertJsonNodeToJavaMap(node, plan.key, plan.value);
-    return new DatabricksMap<>(rawMap, mapMetadata);
+    return new DatabricksMap<>(rawMap, mapMetadata, plan);
   }
 
   public DatabricksStruct parseToStruct(JsonNode node, String structMetadata)
@@ -262,6 +329,9 @@ public class ComplexDataTypeParser {
     String baseType = expectedType.trim().toUpperCase(Locale.ROOT);
     boolean isTimestampNtz = baseType.equals(DatabricksTypeUtil.TIMESTAMP_NTZ);
     try {
+      if (DatabricksTypeUtil.isTimeType(baseType)) {
+        return TimeConverter.toLocalTime(node.asText());
+      }
       if (node.isArray()) {
         return isTimestampNtz && node.size() >= 5 ? timestampNtzFromComponents(node) : null;
       }
@@ -320,13 +390,13 @@ public class ComplexDataTypeParser {
       return plan.decimalValue(node.isNumber() ? node.decimalValue() : node.asText());
     }
     String expectedType = plan.type;
-    if (expectedType.startsWith(DatabricksTypeUtil.ARRAY)) {
+    if (plan.element != null) {
       return parseToArray(node, expectedType);
     }
-    if (expectedType.startsWith(DatabricksTypeUtil.STRUCT)) {
+    if (plan.struct) {
       return parseToStruct(node, expectedType);
     }
-    if (expectedType.startsWith(DatabricksTypeUtil.MAP)) {
+    if (plan.key != null) {
       return parseToMap(node, expectedType);
     }
     if (DatabricksTypeUtil.isGeospatialType(expectedType.toUpperCase(Locale.ROOT))) {
@@ -354,7 +424,7 @@ public class ComplexDataTypeParser {
     if (node.isArray() && expectedType.equalsIgnoreCase(DatabricksTypeUtil.TIMESTAMP_NTZ)) {
       return convertTimestampNtzArray(node);
     }
-    return convertPrimitive(node.asText(), expectedType);
+    return convertPrimitive(node.asText(), plan);
   }
 
   private Object convertGeospatial(JsonNode node, String expectedType)
@@ -445,9 +515,18 @@ public class ComplexDataTypeParser {
         : String.valueOf(value);
   }
 
-  private Object convertPrimitive(String text, String type) {
+  private Object convertPrimitive(String text, ComplexTypePlan plan)
+      throws DatabricksParsingException {
+    String type = plan.type;
     if (text == null) {
       return null;
+    }
+    if (plan.time) {
+      try {
+        return TimeConverter.toLocalTime(text);
+      } catch (DateTimeException | IllegalArgumentException exception) {
+        throw invalidTime(exception);
+      }
     }
     switch (type.toUpperCase()) {
       case DatabricksTypeUtil.INT:
@@ -550,34 +629,155 @@ public class ComplexDataTypeParser {
    * @param complexType The type of complex data (MAP, ARRAY, STRUCT)
    * @param typeMetadata The metadata for the type (e.g., {@code MAP<INT,INT>})
    * @return A consistently formatted string representation
+   * @throws DatabricksDriverException if TIME data cannot be decoded
    */
   public String formatComplexTypeString(
       String jsonString, String complexType, String typeMetadata) {
+    try {
+      return formatComplexTypeStringForResult(jsonString, complexType, typeMetadata);
+    } catch (DatabricksParsingException exception) {
+      DatabricksDriverErrorCode errorCode =
+          exception.getErrorCode() == DatabricksDriverErrorCode.JSON_PARSING_ERROR.getCode()
+              ? DatabricksDriverErrorCode.JSON_PARSING_ERROR
+              : DatabricksDriverErrorCode.RESULT_SET_ERROR;
+      throw new DatabricksDriverException(exception.getMessage(), exception, errorCode);
+    }
+  }
+
+  public String formatComplexTypeStringForResult(
+      String jsonString, String complexType, String typeMetadata)
+      throws DatabricksParsingException {
     if (jsonString == null || complexType == null) {
       return jsonString;
     }
-
     try {
-      ComplexTypePlan plan = ComplexTypePlan.of(typeMetadata);
-      boolean isMap = complexType.equals(DatabricksTypeUtil.MAP);
-      if (plan.containsStruct) {
-        // Arrow StructVector.getObject omits null children. Restore their field
-        // presence from the schema without coercing any non-null scalar values.
+      TimePlan memo = timePlanFor(typeMetadata);
+      ComplexTypePlan plan = memo.logical;
+      boolean isMap = complexType.equalsIgnoreCase(DatabricksTypeUtil.MAP);
+      boolean needsTree = plan.containsTime || plan.containsStruct;
+      if (needsTree) {
         JsonNode node = readComplexJson(jsonString);
+        if (plan.containsTime) {
+          node = timeLeavesAsText(node, memo.physical);
+        }
         node = restoreStructNullFields(node, plan, !isMap && plan.containsDecimal);
         jsonString = node.toString();
       }
       if (isMap) {
-        return formatMapString(jsonString, typeMetadata);
+        return formatMapString(
+            jsonString, plan.containsTime ? memo.physical.formattedMetadata : typeMetadata);
       }
-      if (plan.containsDecimal && !plan.containsStruct) {
+      if (plan.containsDecimal && !needsTree) {
         return formatDecimalText(jsonString, plan);
       }
-    } catch (Exception e) {
-      LOGGER.warn("Failed to format complex type representation: {}", e.getMessage());
+    } catch (DatabricksParsingException exception) {
+      throw exception;
+    } catch (Exception exception) {
+      LOGGER.warn("Failed to format complex type representation for {}", complexType);
     }
-
     return jsonString;
+  }
+
+  private static JsonNode timeLeavesAsText(JsonNode node, MetadataParser.TimeType type)
+      throws DatabricksParsingException {
+    if (node == null || node.isNull() || !type.containsTime) {
+      return node;
+    }
+    if (type.time) {
+      try {
+        Object value;
+        if (node.isArray()) {
+          if (node.size() < 5
+              || node.get(0).asInt() != 1970
+              || node.get(1).asInt() != 1
+              || node.get(2).asInt() != 1) {
+            throw new DateTimeException("Invalid TIME components");
+          }
+          value = timestampNtzFromComponents(node).toLocalTime();
+        } else if (node.asText().indexOf(':') >= 0) {
+          value = TimeConverter.toLocalTime(node.asText());
+        } else {
+          if (type.unit == null) {
+            throw new DateTimeException("Unknown TIME unit");
+          }
+          long count = Long.parseLong(node.asText());
+          switch (type.unit) {
+            case SECOND:
+              count = Math.multiplyExact(count, 1_000_000_000L);
+              break;
+            case MILLISECOND:
+              count = Math.multiplyExact(count, 1_000_000L);
+              break;
+            case MICROSECOND:
+              count = Math.multiplyExact(count, 1_000L);
+              break;
+            default:
+              break;
+          }
+          value = java.time.LocalTime.ofNanoOfDay(count);
+        }
+        return JsonUtil.getMapper().valueToTree(TimeConverter.format(value));
+      } catch (DateTimeException | NumberFormatException | ArithmeticException exception) {
+        throw invalidTime(exception);
+      }
+    }
+    if (type.metadata.regionMatches(true, 0, "ARRAY<", 0, 6) && node.isArray()) {
+      for (int index = 0; index < node.size(); index++) {
+        ((ArrayNode) node)
+            .set(index, timeLeavesAsText(node.get(index), type.children.get("element")));
+      }
+    } else if (type.metadata.regionMatches(true, 0, "STRUCT<", 0, 7) && node.isObject()) {
+      for (Map.Entry<String, MetadataParser.TimeType> field : type.children.entrySet()) {
+        if (node.has(field.getKey())) {
+          ((ObjectNode) node)
+              .set(field.getKey(), timeLeavesAsText(node.get(field.getKey()), field.getValue()));
+        }
+      }
+    } else if (type.metadata.regionMatches(true, 0, "MAP<", 0, 4)) {
+      if (node.isArray()) {
+        for (JsonNode entry : node) {
+          if (!entry.isObject() || !entry.has("key")) {
+            throw invalidJson("map", null);
+          }
+          ((ObjectNode) entry)
+              .set("key", timeLeavesAsText(entry.get("key"), type.children.get("key")));
+          ((ObjectNode) entry)
+              .set("value", timeLeavesAsText(entry.get("value"), type.children.get("value")));
+        }
+      } else if (node.isObject()) {
+        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        ObjectNode formatted = JsonUtil.getMapper().createObjectNode();
+        while (fields.hasNext()) {
+          Map.Entry<String, JsonNode> field = fields.next();
+          String key =
+              type.children.get("key").time
+                  ? timeLeavesAsText(
+                          JsonUtil.getMapper().valueToTree(field.getKey()),
+                          type.children.get("key"))
+                      .asText()
+                  : field.getKey();
+          formatted.set(key, timeLeavesAsText(field.getValue(), type.children.get("value")));
+        }
+        return formatted;
+      }
+    }
+    return node;
+  }
+
+  private static DatabricksParsingException invalidTime(Throwable cause) {
+    return new DatabricksParsingException(
+        "Invalid TIME value",
+        cause,
+        DatabricksDriverErrorCode.RESULT_SET_ERROR.name(),
+        DatabricksDriverErrorCode.RESULT_SET_ERROR.getCode());
+  }
+
+  private static DatabricksParsingException invalidJson(String type, Throwable cause) {
+    return new DatabricksParsingException(
+        "Failed to parse JSON " + type,
+        cause,
+        DatabricksDriverErrorCode.JSON_PARSING_ERROR.name(),
+        DatabricksDriverErrorCode.JSON_PARSING_ERROR.getCode());
   }
 
   private static JsonNode readComplexJson(String json) throws IOException {
@@ -600,7 +800,7 @@ public class ComplexDataTypeParser {
                   plan.decimalValue(node.isNumber() ? node.decimalValue() : node.asText())
                       .toPlainString()));
     }
-    if (plan.type.startsWith(DatabricksTypeUtil.STRUCT) && node.isObject()) {
+    if (plan.struct && node.isObject()) {
       for (Map.Entry<String, ComplexTypePlan> field : plan.fields.entrySet()) {
         if (!node.has(field.getKey())) {
           ((ObjectNode) node).putNull(field.getKey());
@@ -653,7 +853,7 @@ public class ComplexDataTypeParser {
       // must keep their wire representation and decimals must retain precision.
       JsonNode node = readComplexJson(json);
       JsonNode formatted = new ComplexDataTypeParser(false).geospatialLeavesAsText(node, metadata);
-      return formatComplexTypeString(formatted.toString(), complexType, metadata);
+      return formatComplexTypeStringForResult(formatted.toString(), complexType, metadata);
     } catch (IOException e) {
       throw new DatabricksParsingException(
           "Failed to format nested geospatial values",
@@ -783,10 +983,6 @@ public class ComplexDataTypeParser {
 
   private static String numberText(JsonNode node) {
     return node.isBigDecimal() ? node.decimalValue().toPlainString() : node.asText();
-  }
-
-  private static JsonNode readDecimalJson(String json, String metadata) throws IOException {
-    return readDecimalJson(json, ComplexTypePlan.of(metadata));
   }
 
   private static JsonNode readDecimalJson(String json, ComplexTypePlan plan) throws IOException {

@@ -151,7 +151,19 @@ public final class ArrowUtil {
       }
       fields.add(
           new Field(
-              column.getName(), new FieldType(true, resultColumnToArrowType(column), null), null));
+              column.getName(),
+              new FieldType(
+                  true,
+                  resultColumnToArrowType(column),
+                  null,
+                  column.getTypeName() == ColumnInfoTypeName.TIME
+                          || DatabricksTypeUtil.isTimeType(column.getTypeText())
+                      ? Collections.singletonMap(
+                          "SPARK::time::precision",
+                          Integer.toString(
+                              DatabricksTypeUtil.getTimePrecisionAndScale(column.getTypeText())[1]))
+                      : Collections.emptyMap()),
+              null));
     }
     return new Schema(fields);
   }
@@ -159,7 +171,9 @@ public final class ArrowUtil {
   private static ArrowType resultColumnToArrowType(ColumnInfo column)
       throws DatabricksParsingException {
     ColumnInfoTypeName typeName = column.getTypeName();
-    if (typeName == null) {
+    if (DatabricksTypeUtil.isTimeType(column.getTypeText())) {
+      typeName = ColumnInfoTypeName.TIME;
+    } else if (typeName == null) {
       typeName = inferColumnType(column.getTypeText());
     }
     if (typeName == null) {
@@ -186,6 +200,8 @@ public final class ArrowUtil {
         return new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE);
       case TIMESTAMP:
         return new ArrowType.Timestamp(TimeUnit.MICROSECOND, null);
+      case TIME:
+        return new ArrowType.Time(TimeUnit.NANOSECOND, 64);
       case BINARY:
         return ArrowType.Binary.INSTANCE;
       case DATE:

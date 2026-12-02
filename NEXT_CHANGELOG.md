@@ -4,10 +4,12 @@
 
 ### Added
 
+- Support TIME decoding and ResultSetMetaData on Thrift and SEA, including nested TIME values and precision up to nanoseconds.
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
 - All-purpose cluster sessions can now use the SQL Execution API when enabled by the dedicated APC rollout flag; `UseThriftClient=1` keeps Thrift, and `UseThriftClient=0` lets the rollout flag apply even when `TreatMetadataCatalogNameAsPattern=1` is set. Native `ARROW_BATCH` responses support inline single-batch and paginated results, plus external-link results when result download is enabled with `EnableQueryResultDownload`.
 
 ### Updated
+- TIME columns on Thrift and SEA now report `Types.TIME` and return `java.sql.Time` from `getObject()` (use `getObject(column, LocalTime.class)` for exact fractions) instead of raw nanosecond counts on Thrift. Numeric getters on TIME, and `getString()` on complex values with invalid TIME data, now throw. ([#1831](https://github.com/databricks/databricks-jdbc/issues/1831))
 - Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
 - Updated bundled Commons Codec to 1.23.0 to address CVE-2026-119078.
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
@@ -30,6 +32,7 @@
 - Bind region-based `ZonedDateTime` values as TIMESTAMP using their offset without the unsupported region suffix; other target types retain their original text.
 - Include zero seconds in whole-minute `OffsetDateTime` and `ZonedDateTime` TIMESTAMP binds so midnight and truncated values round-trip.
 - Escape quotes in non-String values interpolated as DATE or TIMESTAMP parameters.
+- `getTime(column, Calendar)` now returns the correct fractional milliseconds for TIME columns in time zones ahead of UTC and for TIMESTAMP columns in all time zones.
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.

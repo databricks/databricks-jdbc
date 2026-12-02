@@ -22,6 +22,9 @@ final class ComplexTypePlan {
   static final ComplexTypePlan STRING = new ComplexTypePlan("STRING");
 
   final String type;
+  final boolean time;
+  final boolean containsTime;
+  final boolean struct;
   final boolean decimal;
   final boolean containsDecimal;
   final boolean containsStruct;
@@ -66,6 +69,14 @@ final class ComplexTypePlan {
         fields.put(field.getKey(), of(field.getValue()));
       }
     }
+    this.time = DatabricksTypeUtil.isTimeType(type);
+    this.struct = type.regionMatches(true, 0, "STRUCT<", 0, 7);
+    this.containsTime =
+        time
+            || containsTime(element)
+            || containsTime(key)
+            || containsTime(value)
+            || fields.values().stream().anyMatch(plan -> plan.containsTime);
     this.element = element;
     this.key = key;
     this.value = value;
@@ -101,6 +112,9 @@ final class ComplexTypePlan {
 
   private ComplexTypePlan(Map<String, ComplexTypePlan> fields) {
     this.type = "STRUCT";
+    this.time = false;
+    this.struct = true;
+    this.containsTime = fields.values().stream().anyMatch(plan -> plan.containsTime);
     this.fields = Collections.unmodifiableMap(fields);
     this.fieldTypes = Collections.emptyMap();
     this.decimal = false;
@@ -112,6 +126,10 @@ final class ComplexTypePlan {
     this.key = null;
     this.value = null;
     this.entry = null;
+  }
+
+  private static boolean containsTime(ComplexTypePlan plan) {
+    return plan != null && plan.containsTime;
   }
 
   private static boolean containsDecimal(ComplexTypePlan plan) {
