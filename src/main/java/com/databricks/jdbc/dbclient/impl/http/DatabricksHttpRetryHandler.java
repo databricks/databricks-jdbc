@@ -49,13 +49,6 @@ public class DatabricksHttpRetryHandler
     this.connectionContext = connectionContext;
   }
 
-  @VisibleForTesting
-  DatabricksHttpRetryHandler(
-      IDatabricksConnectionContext connectionContext, SqlRetryPolicy sqlRetryPolicy) {
-    this.connectionContext = connectionContext;
-    this.sqlRetryPolicy = sqlRetryPolicy;
-  }
-
   /**
    * Processes an HTTP response to handle retryable status codes and set up retry logic.
    *
