@@ -23,6 +23,8 @@ import com.databricks.sdk.core.utils.ProxyUtils;
 import com.google.common.annotations.VisibleForTesting;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
@@ -103,6 +105,15 @@ public class DatabricksHttpClient implements IDatabricksHttpClient, Closeable {
       return context == null ? httpClient.execute(request) : httpClient.execute(request, context);
     } catch (IOException e) {
       throwHttpException(e, request);
+    } catch (UncheckedIOException e) {
+      // An interrupted SQL retry backoff (see DatabricksHttpRetryHandler).
+      if (e.getCause() instanceof InterruptedIOException) {
+        throw new DatabricksHttpException(
+            e.getCause().getMessage(),
+            e.getCause(),
+            DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+      }
+      throw e;
     }
     return null;
   }

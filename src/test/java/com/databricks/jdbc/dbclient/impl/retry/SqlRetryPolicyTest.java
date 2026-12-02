@@ -159,6 +159,15 @@ class SqlRetryPolicyTest {
         Arguments.of(new ConnectionPoolTimeoutException("pool lease timed out"), true, true),
         Arguments.of(
             new UnknownHostException("host: Temporary failure in name resolution"), true, true),
+        Arguments.of(
+            new UnknownHostException("failed to lookup address information: Try again"),
+            true,
+            true),
+        Arguments.of(
+            new UnknownHostException(
+                "This is usually a temporary error during hostname resolution"),
+            true,
+            true),
         Arguments.of(new SSLHandshakeException("Remote host terminated the handshake"), true, true),
         Arguments.of(new SocketTimeoutException("Read timed out"), true, false),
         Arguments.of(
@@ -186,6 +195,14 @@ class SqlRetryPolicyTest {
         Arguments.of(
             new UnknownHostException("nodename nor servname provided, or not known"), false, false),
         Arguments.of(new UnknownHostException("No such host is known (bogus)"), false, false),
+        // The JDK negative cache rethrows the failure with only the host name.
+        Arguments.of(new UnknownHostException("no-such-host.invalid"), false, false),
+        Arguments.of(new UnknownHostException(), false, false),
+        // musl (Alpine) wording.
+        Arguments.of(
+            new UnknownHostException("typo.cloud.databricks.com: Name does not resolve"),
+            false,
+            false),
         Arguments.of(
             withCause(new IOException("lookup failed"), new UnknownHostException("NXDOMAIN")),
             false,
@@ -314,7 +331,7 @@ class SqlRetryPolicyTest {
 
   @Test
   void serverDirectedRetriesAndCustomCodesAreBoundedOnlyByTime() {
-    SqlRetryPolicy policy = policy(true, true, 120, 900, 300, Set.of(500));
+    SqlRetryPolicy policy = policy(true, true, 120, 900, 3600, Set.of(500));
     SqlRetryPolicy.Attempts unavailable = policy.start(EXECUTE_STATEMENT);
     SqlRetryPolicy.Attempts custom = policy.start(EXECUTE_STATEMENT);
     for (int retry = 1; retry <= 20; retry++) {
@@ -326,12 +343,59 @@ class SqlRetryPolicyTest {
   }
 
   @Test
-  void elapsedTimeIsMeasuredFromTheFirstAttempt() {
+  void onlyAParseableRetryAfterCountsAsServerDirected() {
+    SqlRetryPolicy policy = policy();
+    for (String invalid : new String[] {"", " ", "soon", "-1"}) {
+      assertEquals(
+          STOP,
+          policy.delayAfterStatus(policy.start(EXECUTE_STATEMENT), 503, invalid),
+          "'" + invalid + "'");
+      SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+      for (int retry = 1; retry <= 5; retry++) {
+        assertNotEquals(STOP, policy.delayAfterStatus(attempts, 502, invalid));
+      }
+      assertEquals(STOP, policy.delayAfterStatus(attempts, 502, invalid), "still capped");
+    }
+    assertNotEquals(STOP, policy.delayAfterStatus(policy.start(EXECUTE_STATEMENT), 503, "0"));
+  }
+
+  @Test
+  void attemptTimeCountsTowardTheBudget() {
     SqlRetryPolicy policy = policy(true, true, 120, 5, 300, Collections.emptySet());
     SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
     advance(4_000); // the first attempt itself took 4 s
     assertEquals(STOP, policy.delayAfterStatus(attempts, 502, null));
     assertEquals(0, attempts.retries());
+  }
+
+  @Test
+  void eachBudgetCountsOnlyTimeSpentOnItsFailureClass() {
+    // A warehouse cold start (503 + Retry-After) followed by rate limiting on the same request.
+    SqlRetryPolicy policy = policy(true, true, 120, 900, 300, Set.of(500));
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    for (int retry = 1; retry <= 3; retry++) {
+      long delay = policy.delayAfterStatus(attempts, 503, "60");
+      assertNotEquals(STOP, delay);
+      advance(delay + 100);
+    }
+    long rateLimited = policy.delayAfterStatus(attempts, 429, "1");
+    assertNotEquals(STOP, rateLimited, "429 has its own 120 s budget");
+    advance(rateLimited + 100);
+    assertNotEquals(STOP, policy.delayAfterStatus(attempts, 500, "1"), "custom codes too");
+  }
+
+  @Test
+  void aClassStopsWhenItsOwnTimeIsSpent() {
+    SqlRetryPolicy policy = policy(true, true, 5, 900, 300, Collections.emptySet());
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    long delay = policy.delayAfterStatus(attempts, 429, "3");
+    assertNotEquals(STOP, delay);
+    advance(delay + 100);
+    // 503 time does not count against the 5 s rate-limit budget, but 429 time does.
+    delay = policy.delayAfterStatus(attempts, 503, "30");
+    assertNotEquals(STOP, delay);
+    advance(delay + 100);
+    assertEquals(STOP, policy.delayAfterStatus(attempts, 429, "3"));
   }
 
   @Test

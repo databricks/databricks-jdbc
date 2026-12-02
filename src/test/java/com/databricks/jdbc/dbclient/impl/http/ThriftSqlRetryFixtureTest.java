@@ -41,6 +41,7 @@ import com.databricks.sdk.core.DatabricksConfig;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.http.Fault;
+import java.io.InterruptedIOException;
 import java.net.ServerSocket;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -66,6 +67,8 @@ class ThriftSqlRetryFixtureTest {
   private static final String PATH = "/cliservice";
 
   private final List<Long> sleeps = new ArrayList<>();
+  private boolean realSleeps;
+  private boolean interruptSleeps;
   private WireMockServer server;
   private IDatabricksConnectionContext context;
   private DatabricksHttpClient httpClient;
@@ -97,8 +100,14 @@ class ThriftSqlRetryFixtureTest {
     DatabricksHttpRetryHandler handler =
         new DatabricksHttpRetryHandler(context) {
           @Override
-          protected void doSleepForDelay(long delayMillis) {
+          protected void sleepBeforeSqlRetry(long delayMillis) throws InterruptedException {
             sleeps.add(delayMillis);
+            if (interruptSleeps) {
+              Thread.currentThread().interrupt();
+            }
+            if (realSleeps || interruptSleeps) {
+              super.sleepBeforeSqlRetry(delayMillis);
+            }
           }
         };
     CloseableHttpClient client =
@@ -186,6 +195,14 @@ class ThriftSqlRetryFixtureTest {
                     .setOperationState(TOperationState.FINISHED_STATE)));
   }
 
+  private static ResponseDefinitionBuilder openSessionReply() throws Exception {
+    return reply(
+        "OpenSession",
+        new TCLIService.OpenSession_result()
+            .setSuccess(
+                new TOpenSessionResp(success(), TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V8)));
+  }
+
   private void assertExponentialSleeps(int count) {
     assertEquals(count, sleeps.size(), "sleeps " + sleeps);
     for (int i = 0; i < count; i++) {
@@ -211,14 +228,7 @@ class ThriftSqlRetryFixtureTest {
     for (int status : new int[] {408, 429, 502, 503, 504}) {
       server.resetAll();
       sleeps.clear();
-      respondInOrder(
-          status(status),
-          reply(
-              "OpenSession",
-              new TCLIService.OpenSession_result()
-                  .setSuccess(
-                      new TOpenSessionResp(
-                          success(), TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V8))));
+      respondInOrder(status(status), openSessionReply());
 
       thriftClient().OpenSession(new TOpenSessionReq());
 
@@ -372,5 +382,42 @@ class ThriftSqlRetryFixtureTest {
 
     assertEquals(TStatusCode.SUCCESS_STATUS, response.getStatus().getStatusCode());
     assertEquals(2, requestCount());
+  }
+
+  @Test
+  void rateLimitAfterUnavailableWaitsGetsItsOwnBudget() throws Exception {
+    realSleeps = true;
+    when(context.getRateLimitRetryTimeout()).thenReturn(2);
+    respondInOrder(
+        status(503).withHeader("Retry-After", "1"),
+        status(503).withHeader("Retry-After", "1"),
+        status(429).withHeader("Retry-After", "1"),
+        openSessionReply());
+
+    thriftClient().OpenSession(new TOpenSessionReq());
+
+    // About 2.2 s of 503 waits do not count against the 2 s rate-limit budget.
+    assertEquals(4, requestCount());
+  }
+
+  @Test
+  void interruptedBackoffRaisesThreadInterruptedError() {
+    interruptSleeps = true;
+    respondInOrder(status(502), status(200));
+    try {
+      TTransportException error =
+          assertThrows(
+              TTransportException.class, () -> thriftClient().GetOperationStatus(statusRequest()));
+
+      assertTrue(Thread.currentThread().isInterrupted(), "interrupt status is kept");
+      assertEquals(1, requestCount());
+      DatabricksHttpException cause =
+          assertInstanceOf(DatabricksHttpException.class, error.getCause());
+      assertEquals(DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), cause.getSQLState());
+      assertEquals(1014, DatabricksDriverErrorCode.valueOf(cause.getSQLState()).getCode());
+      assertInstanceOf(InterruptedIOException.class, cause.getCause());
+    } finally {
+      Thread.interrupted();
+    }
   }
 }

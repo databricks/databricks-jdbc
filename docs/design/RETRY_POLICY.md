@@ -20,36 +20,44 @@ response would skip a batch.
 
 | | Idempotent | Non-idempotent |
 |---|---|---|
-| HTTP status | every status >= 400 except 400, 401, 403, 404, 405, 409–416 | 429; 503 only with `Retry-After` |
+| HTTP status | every status >= 400 except 400, 401, 403, 404, 405, 409–416 | 429; 503 only with a valid `Retry-After` |
 | Network error | connect, timeout and other request I/O errors | connect failures only (the request never reached the server) |
-| Never | certificate verification failures, unknown host (NXDOMAIN), interrupted or aborted I/O | same |
+| Never | certificate verification failures, unknown host, interrupted or aborted I/O | same |
 
 Connect failures are `ConnectException`, `NoRouteToHostException`, `PortUnreachableException`,
-Apache `ConnectTimeoutException` (including pool lease timeouts), temporary `UnknownHostException`
-and non-certificate `SSLHandshakeException`. Certificate failures are any cause that is a
-`CertificateException`, `CertPathValidatorException`, `CertPathBuilderException` or
-`SSLPeerUnverifiedException`.
+Apache `ConnectTimeoutException` (including pool lease timeouts), non-certificate
+`SSLHandshakeException`, and an `UnknownHostException` whose message reports a temporary resolver
+failure ("Temporary failure in name resolution", "try again"). Any other `UnknownHostException`
+is permanent, including the JDK negative-cache form that carries only the host name and musl's
+"Name does not resolve". Certificate failures are any cause that is a `CertificateException`,
+`CertPathValidatorException`, `CertPathBuilderException` or `SSLPeerUnverifiedException`.
+
+A valid `Retry-After` is one that parses as delta seconds or an HTTP-date. An empty or malformed
+header counts as absent.
 
 ## Backoff and budgets
 
 The wait before retry *n* is `Retry-After` (seconds or HTTP-date) clamped to [1 s, 60 s], or
-`1 s * 2^n` capped at 60 s, plus 5–25% jitter (at least 50 ms). A retry happens only if
-`elapsed since the first attempt + wait` fits the budget of the failure:
+`1 s * 2^n` capped at 60 s, plus 5–25% jitter (at least 50 ms). Each failure class has its own
+budget. A class is charged the duration of the attempts that failed with it and the waits after
+them, as main's per-class accumulators were. A retry happens only if the class's charged time
+plus the next wait fits its budget, so a 429 after long 503 waits still has its full 120 s:
 
-| Failure | Budget | Retry count limit |
+| Failure class | Budget | Retry count limit |
 |---|---|---|
-| 429 | `RateLimitRetryTimeout` (120 s) | 5, unless the response has `Retry-After` |
+| 429 | `RateLimitRetryTimeout` (120 s) | 5, unless the response has a valid `Retry-After` |
 | status in `ApiRetriableHttpCodes` | `ApiRetryTimeout` (300 s) | none |
-| any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response has `Retry-After` |
+| any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response has a valid `Retry-After` |
 
 `RateLimitRetry=0` and `TemporarilyUnavailableRetry=0` turn off 429 and 503 retries.
 `ApiRetriableHttpCodes` makes its codes retryable for every request type.
 
 ## Differences from the kernel
 
-- **Budgets.** The kernel has one 900 s overall timeout. JDBC keeps its existing per-status
-  parameters. `TemporarilyUnavailableRetryTimeout` (default 900 s) acts as the overall timeout,
-  which ERRORRECOV-012 expects for 502/503/504.
+- **Budgets.** The kernel has one 900 s overall timeout from the first attempt. JDBC keeps its
+  existing per-status parameters, each counting only time spent on its class.
+  `TemporarilyUnavailableRetryTimeout` (default 900 s) covers 502/503/504, as ERRORRECOV-012
+  expects, and every other transient failure.
 - **Retry count.** The kernel caps every request at 5 retries. JDBC applies the cap only to
   retries without `Retry-After`. Server-directed 429/503 retries and `ApiRetriableHttpCodes` stay
   bounded by time alone, as on main. Otherwise a 900 s warehouse-start wait would end after
@@ -58,6 +66,9 @@ The wait before retry *n* is `Retry-After` (seconds or HTTP-date) clamped to [1 
   adds to them, as it always has.
 - **Thrift metadata SQL.** Thrift classifies by message name, so driver metadata SQL sent as
   ExecuteStatement is non-idempotent. SEA tags it as ExecuteMetadataQuery, as the kernel does.
+- **SDK transient messages.** On main the SDK also retried any SEA response whose message names a
+  transient error, such as `ClusterNotReadyException` or "Unknown worker environment". Tagged SEA
+  requests follow the policy instead, as the kernel does. It's unverified that SEA sends these.
 - **Waits and retry count are not configurable**, because no URL parameters exist for them.
 
 ## Hooks
@@ -74,16 +85,22 @@ When retries run out, the final error has main's type for that failure. On Thrif
 custom codes still raise `Retry failure` (`INVALID_STATE`), and other statuses reach the
 transport's HTTP status check. On SEA, a failure the SDK would have retried raises
 `DatabricksException` with the `DatabricksError` as its cause. Any other failure surfaces as the
-`DatabricksError` itself.
+`DatabricksError` itself. An interrupted backoff raises `InterruptedIOException`, which Thrift
+reports as `THREAD_INTERRUPTED_ERROR`. SEA keeps the SDK's `DatabricksException`.
 
 ## Unchanged paths
 
 Requests without a SQL request type keep their current retry code, even when they share the
 Apache client and `DatabricksHttpRetryHandler`. These include CloudFetch presigned-URL downloads,
 OAuth, token federation and Azure MSI token requests, feature-flag fetches, and telemetry. UC
-Volume operations keep `UCVolumeHttpRetryHandler`. Untagged SDK requests keep the SDK picker. The
-Apache default I/O retry inside the SDK's `CommonsHttpClient` is pre-existing and stays as is: it
-retries only requests that are idempotent or not yet sent.
+Volume operations keep `UCVolumeHttpRetryHandler`. Untagged SDK requests keep the SDK picker.
+
+The SDK's `CommonsHttpClient` keeps Apache's default I/O retry. It immediately re-sends a GET or
+DELETE, or a request not yet sent, up to 3 times after errors such as a connection reset or an
+empty response. It never re-sends after connect, unknown-host, timeout or TLS errors. It runs
+under each SEA policy attempt, so a status poll or close that keeps hitting connection resets is
+sent up to 24 times (main: 16). It stays because SDK token, OIDC discovery and Azure MSI requests
+call the client directly, and it is their only retry.
 
 ## Follow-ups
 
@@ -93,3 +110,5 @@ retries only requests that are idempotent or not yet sent.
 - Treat FETCH_ABSOLUTE FetchResults and Thrift metadata ExecuteStatement as idempotent.
 - The legacy handler parses `Retry-After` with `Integer.parseInt`, so an HTTP-date value throws
   on unclassified requests.
+- Thrift retries resend the auth headers of the first attempt; SEA re-authenticates each retry.
+  This was already so on main for 503/429 retries.

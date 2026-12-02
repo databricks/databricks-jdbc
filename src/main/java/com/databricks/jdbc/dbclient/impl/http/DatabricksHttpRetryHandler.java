@@ -9,6 +9,8 @@ import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
 import java.util.Objects;
 import java.util.Set;
 import org.apache.http.Header;
@@ -284,8 +286,23 @@ public class DatabricksHttpRetryHandler
         return false;
       }
     }
-    doSleepForDelay(delay);
+    try {
+      sleepBeforeSqlRetry(delay);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      // retryRequest cannot throw IOException; DatabricksHttpClient unwraps this.
+      InterruptedIOException interrupted =
+          new InterruptedIOException("Interrupted while waiting to retry " + attempts.type());
+      interrupted.initCause(e);
+      interrupted.addSuppressed(exception);
+      throw new UncheckedIOException(interrupted);
+    }
     return true;
+  }
+
+  @VisibleForTesting
+  protected void sleepBeforeSqlRetry(long delayMillis) throws InterruptedException {
+    Thread.sleep(delayMillis);
   }
 
   private static SqlRetryPolicy.Attempts sqlAttempts(HttpContext context) {

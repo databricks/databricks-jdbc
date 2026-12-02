@@ -49,15 +49,23 @@ public final class SqlRetryPolicy {
       Collections.unmodifiableSet(
           new HashSet<>(
               Arrays.asList(400, 401, 403, 404, 405, 409, 410, 411, 412, 413, 414, 415, 416)));
-  // Messages that identify a host name that does not exist, not a temporary resolver failure.
-  private static final List<String> PERMANENT_DNS_MARKERS =
+  // Resolver messages for a temporary lookup failure; any other unknown host is permanent.
+  private static final List<String> TEMPORARY_DNS_MARKERS =
       Arrays.asList(
-          "name or service not known",
-          "nodename nor servname",
-          "no such host",
-          "non-existent domain",
-          "nxdomain");
+          "temporary failure",
+          "temporary error",
+          "try again",
+          "timed out",
+          "server failure",
+          "servfail");
   private static final int MAX_CAUSE_DEPTH = 16;
+
+  /** Failure classes with separate time budgets. */
+  private enum BudgetClass {
+    RATE_LIMIT,
+    CUSTOM_CODES,
+    TEMPORARILY_UNAVAILABLE
+  }
 
   private final boolean retryRateLimit;
   private final boolean retryTemporarilyUnavailable;
@@ -121,18 +129,19 @@ public final class SqlRetryPolicy {
    * {@link #STOP}. A non-stop result counts as one retry.
    */
   public long delayAfterStatus(Attempts attempts, int status, String retryAfter) {
-    boolean hasRetryAfter = retryAfter != null;
+    Long retryAfterMillis = parseRetryAfterMillis(retryAfter);
+    boolean hasRetryAfter = retryAfterMillis != null;
     if (!isRetryableStatus(attempts.type, status, hasRetryAfter)) {
       return STOP;
     }
     boolean customCode = customCodes.contains(status);
-    long budget =
+    BudgetClass budgetClass =
         customCode
-            ? customCodesBudgetMillis
-            : status == 429 ? rateLimitBudgetMillis : temporarilyUnavailableBudgetMillis;
+            ? BudgetClass.CUSTOM_CODES
+            : status == 429 ? BudgetClass.RATE_LIMIT : BudgetClass.TEMPORARILY_UNAVAILABLE;
     // Server-directed retries and custom codes keep main's time-only budgets.
     boolean countCapped = !customCode && !hasRetryAfter;
-    return nextDelay(attempts, budget, countCapped, retryAfter, "HTTP " + status);
+    return nextDelay(attempts, budgetClass, countCapped, retryAfterMillis, "HTTP " + status);
   }
 
   /** Returns the wait before retrying a request that failed with {@code error}, or STOP. */
@@ -141,7 +150,11 @@ public final class SqlRetryPolicy {
       return STOP;
     }
     return nextDelay(
-        attempts, temporarilyUnavailableBudgetMillis, true, null, error.getClass().getSimpleName());
+        attempts,
+        BudgetClass.TEMPORARILY_UNAVAILABLE,
+        true,
+        null,
+        error.getClass().getSimpleName());
   }
 
   public boolean isRetryableStatus(SqlRequestType type, int status, boolean hasRetryAfter) {
@@ -179,8 +192,11 @@ public final class SqlRetryPolicy {
   /** Wait before retry number {@code attempt} (1-based), including jitter. */
   @VisibleForTesting
   long backoffMillis(int attempt, String retryAfter) {
+    return backoffMillis(attempt, parseRetryAfterMillis(retryAfter));
+  }
+
+  private long backoffMillis(int attempt, Long retryAfterMillis) {
     long ceiling = Math.max(maxWaitMillis, minWaitMillis);
-    Long retryAfterMillis = parseRetryAfterMillis(retryAfter);
     long base =
         retryAfterMillis != null
             ? Math.min(Math.max(retryAfterMillis, minWaitMillis), ceiling)
@@ -229,17 +245,23 @@ public final class SqlRetryPolicy {
     return false;
   }
 
+  /**
+   * An unknown host is permanent unless the resolver reports a temporary failure. The JDK's
+   * negative cache rethrows it with only the host name, and resolver wording varies by platform.
+   */
   @VisibleForTesting
   static boolean isPermanentDnsFailure(Throwable error) {
     Throwable cause = error;
     for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
-      if (cause instanceof UnknownHostException && cause.getMessage() != null) {
-        String message = cause.getMessage().toLowerCase(Locale.ROOT);
-        for (String marker : PERMANENT_DNS_MARKERS) {
+      if (cause instanceof UnknownHostException) {
+        String message =
+            cause.getMessage() == null ? "" : cause.getMessage().toLowerCase(Locale.ROOT);
+        for (String marker : TEMPORARY_DNS_MARKERS) {
           if (message.contains(marker)) {
-            return true;
+            return false;
           }
         }
+        return true;
       }
       cause = cause.getCause();
     }
@@ -264,11 +286,15 @@ public final class SqlRetryPolicy {
     return false;
   }
 
+  /**
+   * Charges the failed attempt to its budget class, as main's per-class accumulators did, and
+   * returns the next wait if it still fits that class's budget.
+   */
   private long nextDelay(
       Attempts attempts,
-      long budgetMillis,
+      BudgetClass budgetClass,
       boolean countCapped,
-      String retryAfter,
+      Long retryAfterMillis,
       String failure) {
     if (countCapped && attempts.retries >= maxRetries) {
       LOGGER.warn(
@@ -278,18 +304,23 @@ public final class SqlRetryPolicy {
           attempts.retries);
       return STOP;
     }
-    long wait = backoffMillis(attempts.retries + 1, retryAfter);
-    long elapsed = (nanoClock.getAsLong() - attempts.startNanos) / 1_000_000L;
-    if (elapsed + wait > budgetMillis) {
+    long now = nanoClock.getAsLong();
+    long attemptMillis = Math.max(0L, (now - attempts.attemptStartNanos) / 1_000_000L);
+    long spent = attempts.spentMillis[budgetClass.ordinal()] + attemptMillis;
+    long budgetMillis = budgetMillis(budgetClass);
+    long wait = backoffMillis(attempts.retries + 1, retryAfterMillis);
+    if (spent + wait > budgetMillis) {
       LOGGER.warn(
-          "{} failed with {} after {} retries in {} ms; retry timeout of {} ms reached",
+          "{} failed with {} after {} retries; {} ms spent of its {} ms retry timeout",
           attempts.type,
           failure,
           attempts.retries,
-          elapsed,
+          spent,
           budgetMillis);
       return STOP;
     }
+    attempts.spentMillis[budgetClass.ordinal()] = spent + wait;
+    attempts.attemptStartNanos = now + wait * 1_000_000L;
     attempts.retries++;
     LOGGER.debug(
         "{} failed with {} (retry {}), retrying in {} ms",
@@ -308,19 +339,31 @@ public final class SqlRetryPolicy {
     return minWaitMillis > Long.MAX_VALUE / factor ? Long.MAX_VALUE : minWaitMillis * factor;
   }
 
+  private long budgetMillis(BudgetClass budgetClass) {
+    switch (budgetClass) {
+      case RATE_LIMIT:
+        return rateLimitBudgetMillis;
+      case CUSTOM_CODES:
+        return customCodesBudgetMillis;
+      default:
+        return temporarilyUnavailableBudgetMillis;
+    }
+  }
+
   private static long secondsToMillis(int seconds) {
     return Math.max(seconds, 0) * 1000L;
   }
 
-  /** Retry state of one logical request: its type, start time and retries so far. */
+  /** Retry state of one logical request: its type, retries and time spent per budget class. */
   public static final class Attempts {
     private final SqlRequestType type;
-    private final long startNanos;
+    private final long[] spentMillis = new long[BudgetClass.values().length];
+    private long attemptStartNanos;
     private int retries;
 
     Attempts(SqlRequestType type, long startNanos) {
       this.type = type;
-      this.startNanos = startNanos;
+      this.attemptStartNanos = startNanos;
     }
 
     /** Starts tracking a request on the system clock, which {@link #from} policies use. */

@@ -300,6 +300,22 @@ class SeaSqlRetryFixtureTest {
   }
 
   @Test
+  void rateLimitAfterUnavailableWaitsGetsItsOwnBudget() throws Exception {
+    respondInOrder(
+        CREATE_SESSION,
+        status(503).withHeader("Retry-After", "1"),
+        status(503).withHeader("Retry-After", "1"),
+        status(429).withHeader("Retry-After", "1"),
+        sessionCreated());
+    DatabricksSdkClient client = client(context("RateLimitRetryTimeout=2"), Thread::sleep);
+
+    assertEquals("s1", client.createSession(WAREHOUSE, null, null, null).sessionId());
+
+    // About 2.2 s of 503 waits do not count against the 2 s rate-limit budget.
+    assertEquals(4, requests(CREATE_SESSION));
+  }
+
+  @Test
   void exhaustedGatewayRetriesKeepMainsCreateSessionError() throws Exception {
     server.stubFor(any(urlPathEqualTo(CREATE_SESSION)).willReturn(status(502)));
 
