@@ -120,7 +120,7 @@ public class ExecutionResultFactoryTest {
     IExecutionResult result =
         ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
 
-    assertInstanceOf(ArrowStreamResult.class, result);
+    assertInstanceOf(ArrowResult.class, result);
     assertEquals(0L, manifest.getSchema().getColumnCount());
     assertFalse(result.next());
     result.close();

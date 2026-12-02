@@ -406,7 +406,7 @@ class PagedArrowChunkProviderTest {
           .thenReturn(emptyFinalPage);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, STATEMENT_ID, mockSession, new ArrowBatchPageDecoder(manifest));
 
       ColumnInfo colInfo = new ColumnInfo();
@@ -446,7 +446,7 @@ class PagedArrowChunkProviderTest {
       when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(2L), eq(2L))).thenReturn(page2);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, STATEMENT_ID, mockSession, new ArrowBatchPageDecoder(manifest));
 
       ColumnInfo colInfo = new ColumnInfo();
