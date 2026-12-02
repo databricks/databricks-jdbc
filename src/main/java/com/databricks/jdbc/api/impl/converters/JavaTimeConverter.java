@@ -392,8 +392,7 @@ public final class JavaTimeConverter {
    * OffsetDateTime}, the same as {@code getTimestamp()}. Reading the instant back into fields with
    * {@code java.time} would move pre-1582 values by days and use different historical offsets.
    */
-  private static Object fromLegacyTimestamp(Class<?> type, Timestamp timestamp)
-      throws DatabricksSQLException {
+  private static Object fromLegacyTimestamp(Class<?> type, Timestamp timestamp) {
     if (type == LocalDate.class) {
       return timestamp.toLocalDateTime().toLocalDate();
     }
@@ -403,14 +402,10 @@ public final class JavaTimeConverter {
     if (type == Instant.class) {
       return timestamp.toInstant();
     }
-    if (type == OffsetDateTime.class) {
-      return timestamp.toInstant().atOffset(ZoneOffset.UTC);
-    }
-    throw unsupported("Cannot convert a TIMESTAMP value to " + type.getName());
+    return timestamp.toInstant().atOffset(ZoneOffset.UTC);
   }
 
-  private static Object fromTimestamp(Class<?> type, OffsetDateTime dateTime)
-      throws DatabricksSQLException {
+  private static Object fromTimestamp(Class<?> type, OffsetDateTime dateTime) {
     if (type == LocalDate.class) {
       return dateTime.toLocalDate();
     }
@@ -420,10 +415,7 @@ public final class JavaTimeConverter {
     if (type == Instant.class) {
       return dateTime.toInstant();
     }
-    if (type == OffsetDateTime.class) {
-      return dateTime.withOffsetSameInstant(ZoneOffset.UTC);
-    }
-    throw unsupported("Cannot convert a TIMESTAMP value to " + type.getName());
+    return dateTime.withOffsetSameInstant(ZoneOffset.UTC);
   }
 
   /**

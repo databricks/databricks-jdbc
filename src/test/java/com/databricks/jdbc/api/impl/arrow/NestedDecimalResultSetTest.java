@@ -29,11 +29,13 @@ import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
+import org.apache.arrow.vector.TimeNanoVector;
 import org.apache.arrow.vector.ValueVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.MapVector;
 import org.apache.arrow.vector.complex.StructVector;
+import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
@@ -43,6 +45,126 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class NestedDecimalResultSetTest {
+  static Stream<Arguments> timeDecimalCases() {
+    return Stream.concat(
+            decimalCases(),
+            Stream.of(false, true)
+                .map(complex -> Arguments.of(complex, new BigDecimal("1.20"), 10, 2)))
+        .flatMap(
+            sample ->
+                Stream.of("MAP", "ARRAY_OF_MAP", "MAP_OF_ARRAY", "STRUCT")
+                    .map(
+                        shape -> {
+                          Object[] values = sample.get();
+                          return Arguments.of(shape, values[0], values[1], values[2], values[3]);
+                        }));
+  }
+
+  @ParameterizedTest
+  @MethodSource("timeDecimalCases")
+  void realArrowTimeAndDecimalKeepExactText(
+      String shape, boolean complex, BigDecimal decimal, int precision, int scale)
+      throws Exception {
+    String decimalType = "DECIMAL(" + precision + "," + scale + ")";
+    Field clock =
+        new Field("key", FieldType.notNullable(new ArrowType.Time(TimeUnit.NANOSECOND, 64)), null);
+    Field amount =
+        new Field(
+            "element", FieldType.nullable(new ArrowType.Decimal(precision, scale, 128)), null);
+    Field amounts =
+        new Field(
+            "value",
+            FieldType.nullable(ArrowType.List.INSTANCE),
+            Collections.singletonList(amount));
+    Field value =
+        shape.equals("MAP_OF_ARRAY") ? amounts : new Field("value", amount.getFieldType(), null);
+    Field entries =
+        new Field(
+            "entries",
+            FieldType.notNullable(ArrowType.Struct.INSTANCE),
+            Arrays.asList(clock, value));
+    Field map =
+        new Field(
+            "element",
+            FieldType.nullable(new ArrowType.Map(false)),
+            Collections.singletonList(entries));
+    Field root;
+    String metadata;
+    ColumnInfoTypeName type;
+    if (shape.equals("STRUCT")) {
+      root =
+          new Field(
+              "st", FieldType.nullable(ArrowType.Struct.INSTANCE), Arrays.asList(clock, amounts));
+      metadata = "STRUCT<key:TIME(6),value:ARRAY<" + decimalType + ">>";
+      type = ColumnInfoTypeName.STRUCT;
+    } else if (shape.equals("ARRAY_OF_MAP")) {
+      root =
+          new Field(
+              "arr", FieldType.nullable(ArrowType.List.INSTANCE), Collections.singletonList(map));
+      metadata = "ARRAY<MAP<TIME(6)," + decimalType + ">>";
+      type = ColumnInfoTypeName.ARRAY;
+    } else {
+      root = map;
+      metadata =
+          "MAP<TIME(6),"
+              + (shape.equals("MAP_OF_ARRAY") ? "ARRAY<" + decimalType + ">" : decimalType)
+              + ">";
+      type = ColumnInfoTypeName.MAP;
+    }
+    try (RootAllocator allocator = new RootAllocator();
+        org.apache.arrow.vector.FieldVector vector = root.createVector(allocator)) {
+      vector.allocateNew();
+      MapVector mapVector = null;
+      StructVector data;
+      if (shape.equals("STRUCT")) {
+        data = (StructVector) vector;
+      } else {
+        if (shape.equals("ARRAY_OF_MAP")) {
+          ((ListVector) vector).startNewValue(0);
+          mapVector = (MapVector) ((ListVector) vector).getDataVector();
+        } else {
+          mapVector = (MapVector) vector;
+        }
+        mapVector.startNewValue(0);
+        data = (StructVector) mapVector.getDataVector();
+      }
+      data.setIndexDefined(0);
+      data.getChild("key", TimeNanoVector.class)
+          .setSafe(0, java.time.LocalTime.parse("09:15:00.123456").toNanoOfDay());
+      boolean arrayValue = shape.equals("MAP_OF_ARRAY") || shape.equals("STRUCT");
+      if (arrayValue) {
+        ListVector list = data.getChild("value", ListVector.class);
+        list.startNewValue(0);
+        ((DecimalVector) list.getDataVector()).setSafe(0, decimal);
+        list.endValue(0, 1);
+      } else {
+        data.getChild("value", DecimalVector.class).setSafe(0, decimal);
+      }
+      if (mapVector != null) {
+        mapVector.endValue(0, 1);
+      }
+      if (shape.equals("ARRAY_OF_MAP")) {
+        ((ListVector) vector).endValue(0, 1);
+      }
+      vector.setValueCount(1);
+      String amountText =
+          arrayValue ? "[" + decimal.toPlainString() + "]" : decimal.toPlainString();
+      String expected = "{\"09:15:00.123456\":" + amountText + "}";
+      if (shape.equals("STRUCT")) {
+        expected = "{\"key\":\"09:15:00.123456\",\"value\":" + amountText + "}";
+      } else if (shape.equals("ARRAY_OF_MAP")) {
+        expected =
+            complex
+                ? "[" + expected + "]"
+                : "[[{\"key\":\"09:15:00.123456\",\"value\":" + amountText + "}]]";
+      }
+      try (ResultSet result = resultSet(vector, metadata, type, complex)) {
+        assertEquals(expected, result.getString(1));
+        assertEquals(expected, result.getObject(1).toString());
+      }
+    }
+  }
+
   static Stream<Arguments> decimalCases() {
     return Stream.of(
             new String[] {"12345678901234567890.0123456789", "38", "10"},

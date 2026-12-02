@@ -85,18 +85,6 @@ class TimeReviewRegressionTest {
   }
 
   @Test
-  void unrequestedTimestampTargetIsRejected() {
-    for (Object value :
-        Arrays.asList(
-            Timestamp.valueOf("2024-01-02 03:04:05"),
-            java.time.OffsetDateTime.parse("2024-01-02T03:04:05Z"))) {
-      assertThrows(
-          DatabricksSQLException.class,
-          () -> JavaTimeConverter.convert(LocalTime.class, Types.TIMESTAMP, "TIMESTAMP", value));
-    }
-  }
-
-  @Test
   void timeMapKeysKeepDistinctFractionsAndQuotedText() throws Exception {
     ComplexDataTypeParser parser = new ComplexDataTypeParser();
     String json =

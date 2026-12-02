@@ -122,18 +122,23 @@ class TimeRoundTwoRegressionTest {
     try (DatabricksResultSet result = inlineResult("TIME(6)", "01:02:03.123456", strict, false)) {
       assertTrue(result.next());
       for (int index : new int[] {-1, 0, 2, 99}) {
-        assertThrows(DatabricksSQLException.class, () -> result.getObject(index, LocalTime.class));
+        DatabricksSQLException exception =
+            assertThrows(
+                DatabricksSQLException.class, () -> result.getObject(index, LocalTime.class));
+        assertEquals("INVALID_STATE", exception.getSQLState());
+        assertEquals(0, exception.getErrorCode());
       }
       assertThrows(
           DatabricksSQLException.class, () -> result.getObject("missing", LocalTime.class));
     }
   }
 
-  @Test
-  void calendarKeepsMillisecondsInUtcPlusJvmZone() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"UTC", "Asia/Tokyo", "America/Los_Angeles"})
+  void calendarKeepsMillisecondsAcrossJvmZones(String zone) throws Exception {
     TimeZone original = TimeZone.getDefault();
     try {
-      TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"));
+      TimeZone.setDefault(TimeZone.getTimeZone(zone));
       for (String clock : Arrays.asList("01:02:03.123", "00:30:00.5", "12:00:00.250")) {
         try (DatabricksResultSet result = inlineResult("TIME(6)", clock, false, false)) {
           assertTrue(result.next());
