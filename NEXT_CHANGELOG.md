@@ -5,6 +5,7 @@
 ### Added
 
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
+- All-purpose cluster sessions can now use the SQL Execution API when enabled by the dedicated APC rollout flag; `UseThriftClient=1` keeps Thrift, and `UseThriftClient=0` lets the rollout flag apply even when `TreatMetadataCatalogNameAsPattern=1` is set. Native `ARROW_BATCH` responses support inline single-batch and paginated results, plus external-link results when result download is enabled with `EnableQueryResultDownload`.
 
 ### Updated
 - Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
@@ -14,6 +15,7 @@
 - Quote `OffsetDateTime` leaves in the text views of `DatabricksArray`, `DatabricksStruct`, and `DatabricksMap`.
 - Thrift and SEA SQL requests now share one idempotency-aware retry policy. Session, status and metadata requests retry transient HTTP errors (including 408, 500, 502, 504, and 429/503 without `Retry-After`) and network errors, up to 5 retries unless the server sends `Retry-After`. Close and cancel requests retry the same errors at most twice within about 5 s, so closing during an outage still fails within seconds. `ExecuteStatement` and Thrift `FetchResults` retry only 429, 503 with `Retry-After`, connection failures, and `ApiRetriableHttpCodes`. An unknown host is not retried. Waits add 5–25% jitter and are capped at 60 s, including `Retry-After` values (previously used as sent) and `ApiRetriableHttpCodes` backoff (previously capped at 10 s).
 - SEA now honors `RateLimitRetry`, `RateLimitRetryTimeout`, `TemporarilyUnavailableRetry`, `TemporarilyUnavailableRetryTimeout`, `ApiRetriableHttpCodes` and `ApiRetryTimeout`. `ApiRetriableHttpCodes` now also retries SEA `ExecuteStatement`, including non-idempotent statements. On both backends `TemporarilyUnavailableRetryTimeout` also bounds the newly retried errors. SEA `ExecuteStatement` no longer retries 501, or 503 without `Retry-After`. Interrupting a Thrift retry wait now raises `SQLException` instead of an unchecked exception, with a `THREAD_INTERRUPTED_ERROR` cause.
+- Paginated inline APC `ARROW_BATCH` results now use bounded background prefetching to reduce wait time while limiting batches held in memory.
 
 ### Fixed
 - Preserve String/Number digits for native scale-less DECIMAL/NUMERIC binds using inferred DECIMAL(p,s), rejecting invalid or unrepresentable values at bind time with SQLState INPUT_VALIDATION_ERROR (1015). With native parameters, bounded BigDecimals now use plain wire text and support negative scales (including setBigDecimal and batches); explicit-scale Number conversion preserves float and large-integer digits before rounding and rejects results exceeding 38 digits after rounding.
@@ -33,6 +35,7 @@
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
+- `getConnectionId()` for Thrift sessions on SQL warehouses now returns a Thrift (`t|...`) connection ID instead of a SQL Execution API (`s|...`) ID, so `Driver.closeConnection` closes the session through the Thrift client that created it.
 
 ---
 *Note: When making changes, please add your change under the appropriate section
