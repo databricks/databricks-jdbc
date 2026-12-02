@@ -14,6 +14,20 @@ strategy and limits.
 | SEA | CreateSession, ExecuteMetadataQuery (driver metadata SQL, `StatementType.METADATA`), GetStatementStatus, GetResultChunks | CloseSession, CloseStatement, CancelStatement | ExecuteStatement |
 | Thrift | OpenSession, GetOperationStatus, GetResultSetMetadata, GetCatalogs/Schemas/Tables/Columns/Functions/PrimaryKeys/CrossReference/TypeInfo/TableTypes | CloseSession, CloseOperation, CancelOperation | ExecuteStatement, FetchResults |
 
+All-purpose-cluster (APC) SEA requests use the same types:
+
+| APC request | Type |
+|---|---|
+| CreateSession with `backend_compute` | CreateSession |
+| DeleteSession with a `backend_compute` query | CloseSession |
+| ExecuteStatement (sync and async) | ExecuteStatement, or ExecuteMetadataQuery for metadata SQL |
+| GetStatement with `backend_compute` and `row_offset=0` | GetStatementStatus |
+| result fetch by chunk index with `GetResultDataQuery` (`backend_compute`, `row_offset`) | GetResultChunks |
+| CloseStatement with a `backend_compute` query | CloseStatement |
+| CancelStatement with `backend_compute` in the body | CancelStatement |
+
+Every APC page fetch names its chunk index and row offset, so none moves a server cursor.
+
 FetchResults is non-idempotent because FETCH_NEXT moves the server cursor: a retry after a lost
 response would skip a batch. Cleanup requests use the idempotent strategy, but they make at most
 2 retries, with waits (including `Retry-After`) capped at 2 s, and never retry past 5 s in

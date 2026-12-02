@@ -15,6 +15,7 @@ import com.databricks.jdbc.api.impl.DatabricksConnection;
 import com.databricks.jdbc.api.impl.DatabricksConnectionContext;
 import com.databricks.jdbc.api.impl.ImmutableSessionInfo;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.IDatabricksComputeResource;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.Warehouse;
@@ -361,6 +362,28 @@ class SeaSqlRetryFixtureTest {
     assertTrue(elapsedSeconds < 6, "about 5 s budget, took " + elapsedSeconds + " s");
     // Main's SDK raised DatabricksException once its 503 retries ran out; the type is kept.
     assertEquals(503, assertInstanceOf(DatabricksError.class, error.getCause()).getStatusCode());
+  }
+
+  @Test
+  void allPurposeClusterRequestsAreClassified() throws Exception {
+    StatementId apcStatement =
+        StatementId.forAllPurposeCluster(
+            "stmt", new AllPurposeCluster("9999999999999999", "0101-000000-abcdefgh"));
+    String chunk = "/api/2.0/sql/statements/stmt/result/chunks/0";
+    String statement = "/api/2.0/sql/statements/stmt";
+    respondInOrder(chunk, status(502), json("{}"));
+    server.stubFor(any(urlPathEqualTo(statement)).willReturn(status(502)));
+    DatabricksSdkClient client = client("");
+
+    client.getResultChunksData(apcStatement, 0, 0);
+    assertEquals(2, requests(chunk), "APC chunk fetch retries as GET_RESULT_CHUNKS");
+
+    sleeps.clear();
+    assertThrows(DatabricksException.class, () -> client.closeStatement(apcStatement));
+    int closes = requests(statement);
+    assertTrue(
+        closes >= 2 && closes <= 3, "APC close is CLOSE_STATEMENT, at most 2 retries: " + closes);
+    assertTrue(sleeps.stream().mapToLong(Long::longValue).sum() <= 5_000, "sleeps " + sleeps);
   }
 
   @Test
