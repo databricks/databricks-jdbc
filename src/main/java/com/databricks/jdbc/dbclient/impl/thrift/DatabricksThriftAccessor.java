@@ -351,6 +351,13 @@ final class DatabricksThriftAccessor {
       try {
         statusResp = getOperationStatus(statusReq, statementId);
       } catch (TTransportException e) {
+        if (isInterrupted(e)) {
+          // Same as an interrupted poll sleep below.
+          cancelOperation(
+              new TCancelOperationReq().setOperationHandle(response.getOperationHandle()));
+          throw new DatabricksSQLException(
+              "Query execution interrupted", e, DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+        }
         throw buildTransportFailureException(statementId.toSQLExecStatementId(), e);
       }
       checkOperationStatusForErrors(statusResp, statementId.toSQLExecStatementId());
@@ -804,6 +811,19 @@ final class DatabricksThriftAccessor {
       try {
         statusResp = getThriftClient().GetOperationStatus(statusReq);
       } catch (TTransportException e) {
+        if (isInterrupted(e)) {
+          // Same as an interrupted poll sleep below.
+          LOGGER.error(
+              "Metadata operation interrupted for statement [{}], canceling operation",
+              statementId);
+          if (operationHandle != null) {
+            cancelOperation(new TCancelOperationReq().setOperationHandle(operationHandle));
+          }
+          throw new DatabricksSQLException(
+              "Metadata operation interrupted",
+              e,
+              DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+        }
         throw buildTransportFailureException(statementId, e);
       }
       checkOperationStatusForErrors(statusResp, statementId);
@@ -955,6 +975,24 @@ final class DatabricksThriftAccessor {
             statementId, e.getClass().getSimpleName(), e.getMessage());
     LOGGER.error(errorMsg, e);
     return new DatabricksSQLException(errorMsg, e, COMMUNICATION_LINK_FAILURE_SQLSTATE);
+  }
+
+  /** True when a status poll failed because the thread was interrupted, e.g. in a retry wait. */
+  private static boolean isInterrupted(TTransportException e) {
+    if (Thread.currentThread().isInterrupted()) {
+      return true;
+    }
+    Throwable cause = e.getCause();
+    for (int depth = 0; cause != null && depth < 16; depth++) {
+      if (cause instanceof DatabricksSQLException
+          && DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR
+              .name()
+              .equals(((DatabricksSQLException) cause).getSQLState())) {
+        return true;
+      }
+      cause = cause.getCause();
+    }
+    return false;
   }
 
   private boolean shouldContinuePolling(TGetOperationStatusResp statusResp) {
