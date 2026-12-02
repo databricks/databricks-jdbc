@@ -7,7 +7,6 @@ import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
-import java.math.BigDecimal;
 import java.sql.*;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -67,15 +66,19 @@ public class DatabricksStruct implements Struct {
       Map<String, Object> temporalAttributes,
       ZoneId timestampZone) {
     this.timestampZone = timestampZone;
+    if (metadata == null) {
+      MetadataParser.parseStructMetadata(null);
+    }
     // Parse the metadata into a map: fieldName -> fieldType
-    Map<String, String> typeMap = MetadataParser.parseStructMetadata(metadata);
+    ComplexTypePlan plan = ComplexTypePlan.of(metadata);
+    Map<String, String> typeMap = plan.fieldTypes;
 
     // Capture field names (in the same order they appear in typeMap).
     this.fieldNames = new ArrayList<>(typeMap.keySet());
     this.fieldTypes = new ArrayList<>(typeMap.values());
 
     // Convert attributes to the appropriate array of Objects.
-    this.attributes = convertAttributes(attributes, typeMap);
+    this.attributes = convertAttributes(attributes, plan);
 
     if (temporalAttributes == null || temporalAttributes.isEmpty()) {
       this.temporalAttributes = null;
@@ -94,15 +97,17 @@ public class DatabricksStruct implements Struct {
    * Converts the provided attributes based on specified type metadata.
    *
    * @param attributes the original attributes to be converted
-   * @param typeMap a map specifying the type of each attribute
+   * @param plan the types of the attributes
    * @return an array of converted attributes
    */
-  private Object[] convertAttributes(Map<String, Object> attributes, Map<String, String> typeMap) {
+  private Object[] convertAttributes(Map<String, Object> attributes, ComplexTypePlan plan) {
+    Map<String, String> typeMap = plan.fieldTypes;
     Object[] convertedAttributes = new Object[typeMap.size()];
     int index = 0;
 
     for (String fieldName : fieldNames) {
-      String fieldType = typeMap.get(fieldName);
+      ComplexTypePlan fieldPlan = plan.fields.get(fieldName);
+      String fieldType = fieldPlan.type;
       Object value = attributes.get(fieldName);
 
       if (value == null) {
@@ -135,7 +140,7 @@ public class DatabricksStruct implements Struct {
         // For VARIANT, preserve JsonNode objects as-is, otherwise convert to string
         convertedAttributes[index] = value;
       } else {
-        convertedAttributes[index] = convertSimpleValue(value, fieldType);
+        convertedAttributes[index] = convertSimpleValue(value, fieldPlan);
       }
       index++;
     }
@@ -147,18 +152,21 @@ public class DatabricksStruct implements Struct {
    * Converts a simple attribute to the specified type.
    *
    * @param value the value to convert
-   * @param type the type to convert the value to
+   * @param plan the type to convert the value to
    * @return the converted value
    */
-  private Object convertSimpleValue(Object value, String type) {
+  private Object convertSimpleValue(Object value, ComplexTypePlan plan) {
+    String type = plan.type;
     if (value == null) {
       return null;
     }
-    if (DatabricksTypeUtil.isGeospatialType(type.toUpperCase(Locale.ROOT))) {
-      return value;
-    }
-
     try {
+      if (plan.decimal) {
+        return plan.decimalValue(value);
+      }
+      if (DatabricksTypeUtil.isGeospatialType(type.toUpperCase(Locale.ROOT))) {
+        return value;
+      }
       switch (type.toUpperCase()) {
         case DatabricksTypeUtil.INT:
           return Integer.parseInt(value.toString());
@@ -170,8 +178,6 @@ public class DatabricksStruct implements Struct {
           return Float.parseFloat(value.toString());
         case DatabricksTypeUtil.DOUBLE:
           return Double.parseDouble(value.toString());
-        case DatabricksTypeUtil.DECIMAL:
-          return new BigDecimal(value.toString());
         case DatabricksTypeUtil.BOOLEAN:
           return Boolean.parseBoolean(value.toString());
         case DatabricksTypeUtil.DATE:
