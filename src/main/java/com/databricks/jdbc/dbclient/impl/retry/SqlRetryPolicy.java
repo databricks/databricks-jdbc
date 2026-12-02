@@ -97,15 +97,14 @@ public final class SqlRetryPolicy {
 
   /** Maps the existing JDBC retry URL parameters onto the policy. */
   public static SqlRetryPolicy from(IDatabricksConnectionContext context) {
+    Set<Integer> customCodes = context.getApiRetriableHttpCodes();
     return new SqlRetryPolicy(
         Boolean.TRUE.equals(context.shouldRetryRateLimitError()),
         Boolean.TRUE.equals(context.shouldRetryTemporarilyUnavailableError()),
         secondsToMillis(context.getRateLimitRetryTimeout()),
         secondsToMillis(context.getTemporarilyUnavailableRetryTimeout()),
         secondsToMillis(context.getApiRetryTimeout()),
-        context.getApiRetriableHttpCodes() == null
-            ? null
-            : new HashSet<>(context.getApiRetriableHttpCodes()),
+        customCodes == null ? null : new HashSet<>(customCodes),
         DEFAULT_MIN_WAIT_MILLIS,
         DEFAULT_MAX_WAIT_MILLIS,
         DEFAULT_MAX_RETRIES,

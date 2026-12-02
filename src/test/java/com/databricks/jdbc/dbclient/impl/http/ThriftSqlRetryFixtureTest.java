@@ -1,0 +1,376 @@
+package com.databricks.jdbc.dbclient.impl.http;
+
+import static com.databricks.jdbc.common.DatabricksJdbcConstants.DEFAULT_HTTP_EXCEPTION_SQLSTATE;
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.dbclient.impl.thrift.DatabricksHttpTTransport;
+import com.databricks.jdbc.exception.DatabricksHttpException;
+import com.databricks.jdbc.exception.DatabricksRetryHandlerException;
+import com.databricks.jdbc.model.client.thrift.generated.TCLIService;
+import com.databricks.jdbc.model.client.thrift.generated.TExecuteStatementReq;
+import com.databricks.jdbc.model.client.thrift.generated.TExecuteStatementResp;
+import com.databricks.jdbc.model.client.thrift.generated.TFetchOrientation;
+import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsReq;
+import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsResp;
+import com.databricks.jdbc.model.client.thrift.generated.TGetOperationStatusReq;
+import com.databricks.jdbc.model.client.thrift.generated.TGetOperationStatusResp;
+import com.databricks.jdbc.model.client.thrift.generated.THandleIdentifier;
+import com.databricks.jdbc.model.client.thrift.generated.TOpenSessionReq;
+import com.databricks.jdbc.model.client.thrift.generated.TOpenSessionResp;
+import com.databricks.jdbc.model.client.thrift.generated.TOperationHandle;
+import com.databricks.jdbc.model.client.thrift.generated.TOperationState;
+import com.databricks.jdbc.model.client.thrift.generated.TOperationType;
+import com.databricks.jdbc.model.client.thrift.generated.TProtocolVersion;
+import com.databricks.jdbc.model.client.thrift.generated.TSessionHandle;
+import com.databricks.jdbc.model.client.thrift.generated.TStatus;
+import com.databricks.jdbc.model.client.thrift.generated.TStatusCode;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.sdk.core.DatabricksConfig;
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import com.github.tomakehurst.wiremock.http.Fault;
+import java.net.ServerSocket;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClientBuilder;
+import org.apache.thrift.TBase;
+import org.apache.thrift.protocol.TBinaryProtocol;
+import org.apache.thrift.protocol.TMessage;
+import org.apache.thrift.protocol.TMessageType;
+import org.apache.thrift.transport.TMemoryBuffer;
+import org.apache.thrift.transport.TTransportException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** Thrift calls through the production retry handler wiring against a local HTTP server. */
+class ThriftSqlRetryFixtureTest {
+  private static final String PATH = "/cliservice";
+
+  private final List<Long> sleeps = new ArrayList<>();
+  private WireMockServer server;
+  private IDatabricksConnectionContext context;
+  private DatabricksHttpClient httpClient;
+
+  @BeforeEach
+  void setUp() {
+    server = new WireMockServer(wireMockConfig().dynamicPort());
+    server.start();
+    context = mock(IDatabricksConnectionContext.class);
+    when(context.shouldRetryRateLimitError()).thenReturn(true);
+    when(context.shouldRetryTemporarilyUnavailableError()).thenReturn(true);
+    when(context.getRateLimitRetryTimeout()).thenReturn(120);
+    when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(900);
+    when(context.getApiRetryTimeout()).thenReturn(300);
+    when(context.getApiRetriableHttpCodes()).thenReturn(Collections.emptySet());
+    when(context.getCustomHeaders()).thenReturn(Collections.emptyMap());
+    when(context.getConnectionUuid()).thenReturn("connection");
+    httpClient = newHttpClient();
+  }
+
+  @AfterEach
+  void tearDown() throws Exception {
+    httpClient.close();
+    server.stop();
+  }
+
+  /** Same handler wiring as DatabricksHttpClient#makeClosableHttpClient, minus real sleeps. */
+  private DatabricksHttpClient newHttpClient() {
+    DatabricksHttpRetryHandler handler =
+        new DatabricksHttpRetryHandler(context) {
+          @Override
+          protected void doSleepForDelay(long delayMillis) {
+            sleeps.add(delayMillis);
+          }
+        };
+    CloseableHttpClient client =
+        HttpClientBuilder.create().setRetryHandler(handler).addInterceptorFirst(handler).build();
+    return new DatabricksHttpClient(client, null);
+  }
+
+  private TCLIService.Client thriftClient(String url) {
+    DatabricksConfig config = mock(DatabricksConfig.class);
+    when(config.authenticate()).thenReturn(Collections.emptyMap());
+    DatabricksHttpTTransport transport =
+        new DatabricksHttpTTransport(httpClient, url, config, context);
+    return new TCLIService.Client(DatabricksHttpTTransport.newProtocol(transport));
+  }
+
+  private TCLIService.Client thriftClient() {
+    return thriftClient(server.baseUrl() + PATH);
+  }
+
+  private void respondInOrder(ResponseDefinitionBuilder... responses) {
+    String state = STARTED;
+    for (int i = 0; i < responses.length; i++) {
+      String next = i == responses.length - 1 ? state : "step-" + (i + 1);
+      server.stubFor(
+          post(urlEqualTo(PATH))
+              .inScenario("sequence")
+              .whenScenarioStateIs(state)
+              .willReturn(responses[i])
+              .willSetStateTo(next));
+      state = next;
+    }
+  }
+
+  private int requestCount() {
+    return server.findAll(postRequestedFor(urlEqualTo(PATH))).size();
+  }
+
+  private static ResponseDefinitionBuilder status(int status) {
+    return aResponse().withStatus(status);
+  }
+
+  private static ResponseDefinitionBuilder reply(String method, TBase<?, ?> result)
+      throws Exception {
+    TMemoryBuffer buffer = new TMemoryBuffer(256);
+    TBinaryProtocol protocol = new TBinaryProtocol(buffer);
+    protocol.writeMessageBegin(new TMessage(method, TMessageType.REPLY, 1));
+    result.write(protocol);
+    protocol.writeMessageEnd();
+    return aResponse()
+        .withStatus(200)
+        .withHeader("Content-Type", "application/x-thrift")
+        .withBody(Arrays.copyOf(buffer.getArray(), buffer.length()));
+  }
+
+  private static TStatus success() {
+    return new TStatus(TStatusCode.SUCCESS_STATUS);
+  }
+
+  private static THandleIdentifier handleId() {
+    return new THandleIdentifier(ByteBuffer.wrap(new byte[16]), ByteBuffer.wrap(new byte[16]));
+  }
+
+  private static TOperationHandle operation() {
+    return new TOperationHandle(handleId(), TOperationType.EXECUTE_STATEMENT, true);
+  }
+
+  private static TGetOperationStatusReq statusRequest() {
+    return new TGetOperationStatusReq(operation());
+  }
+
+  private static TFetchResultsReq fetchRequest() {
+    return new TFetchResultsReq(operation(), TFetchOrientation.FETCH_NEXT, 100);
+  }
+
+  private static TExecuteStatementReq executeRequest() {
+    return new TExecuteStatementReq(new TSessionHandle(handleId()), "SELECT 1");
+  }
+
+  private static ResponseDefinitionBuilder statusReply() throws Exception {
+    return reply(
+        "GetOperationStatus",
+        new TCLIService.GetOperationStatus_result()
+            .setSuccess(
+                new TGetOperationStatusResp(success())
+                    .setOperationState(TOperationState.FINISHED_STATE)));
+  }
+
+  private void assertExponentialSleeps(int count) {
+    assertEquals(count, sleeps.size(), "sleeps " + sleeps);
+    for (int i = 0; i < count; i++) {
+      long base = 1000L << (i + 1);
+      long sleep = sleeps.get(i);
+      assertTrue(sleep >= base * 105 / 100 && sleep <= base * 125 / 100, "sleeps " + sleeps);
+    }
+  }
+
+  @Test
+  void statusPollRetries502And503WithoutRetryAfter() throws Exception {
+    respondInOrder(status(502), status(503), statusReply());
+
+    TGetOperationStatusResp response = thriftClient().GetOperationStatus(statusRequest());
+
+    assertEquals(TOperationState.FINISHED_STATE, response.getOperationState());
+    assertEquals(3, requestCount());
+    assertExponentialSleeps(2);
+  }
+
+  @Test
+  void openSessionRetriesGatewayAndRateLimitErrorsWithoutRetryAfter() throws Exception {
+    for (int status : new int[] {408, 429, 502, 503, 504}) {
+      server.resetAll();
+      sleeps.clear();
+      respondInOrder(
+          status(status),
+          reply(
+              "OpenSession",
+              new TCLIService.OpenSession_result()
+                  .setSuccess(
+                      new TOpenSessionResp(
+                          success(), TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V8))));
+
+      thriftClient().OpenSession(new TOpenSessionReq());
+
+      assertEquals(2, requestCount(), "HTTP " + status);
+      assertExponentialSleeps(1);
+    }
+  }
+
+  @Test
+  void executeStatementDoesNotRetry503WithoutRetryAfter() {
+    respondInOrder(status(503), status(200));
+
+    TTransportException error =
+        assertThrows(
+            TTransportException.class, () -> thriftClient().ExecuteStatement(executeRequest()));
+
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
+    // Same error as main, which also intercepted the 503 without retrying it.
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), cause.getSQLState());
+    assertEquals(1019, DatabricksDriverErrorCode.valueOf(cause.getSQLState()).getCode());
+    assertEquals(
+        503,
+        assertInstanceOf(DatabricksRetryHandlerException.class, cause.getCause()).getErrCode());
+  }
+
+  @Test
+  void executeStatementRetries503WithRetryAfterAnd429() throws Exception {
+    respondInOrder(
+        status(503).withHeader("Retry-After", "1"),
+        status(429),
+        reply(
+            "ExecuteStatement",
+            new TCLIService.ExecuteStatement_result()
+                .setSuccess(new TExecuteStatementResp(success()))));
+
+    thriftClient().ExecuteStatement(executeRequest());
+
+    assertEquals(3, requestCount());
+    assertEquals(2, sleeps.size());
+    assertTrue(sleeps.get(0) >= 1_050 && sleeps.get(0) <= 1_250, "Retry-After 1 s: " + sleeps);
+    assertTrue(sleeps.get(1) >= 4_200 && sleeps.get(1) <= 5_000, "second backoff: " + sleeps);
+  }
+
+  @Test
+  void fetchResultsDoesNotRetryAnIoErrorAfterTheRequestWasSent() {
+    respondInOrder(aResponse().withFault(Fault.EMPTY_RESPONSE), status(200));
+
+    TTransportException error =
+        assertThrows(TTransportException.class, () -> thriftClient().FetchResults(fetchRequest()));
+
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DEFAULT_HTTP_EXCEPTION_SQLSTATE, cause.getSQLState());
+  }
+
+  @Test
+  void statusPollRetriesTheSameIoError() throws Exception {
+    respondInOrder(aResponse().withFault(Fault.EMPTY_RESPONSE), statusReply());
+
+    thriftClient().GetOperationStatus(statusRequest());
+
+    assertEquals(2, requestCount());
+    assertExponentialSleeps(1);
+  }
+
+  @Test
+  void fetchResultsRetriesConnectFailures() throws Exception {
+    int closedPort;
+    try (ServerSocket socket = new ServerSocket(0)) {
+      closedPort = socket.getLocalPort();
+    }
+    TTransportException error =
+        assertThrows(
+            TTransportException.class,
+            () ->
+                thriftClient("http://localhost:" + closedPort + PATH).FetchResults(fetchRequest()));
+
+    assertExponentialSleeps(5);
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DEFAULT_HTTP_EXCEPTION_SQLSTATE, cause.getSQLState());
+  }
+
+  @Test
+  void exhaustedGatewayRetriesKeepMainsHttpError() {
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(502)));
+
+    TTransportException error =
+        assertThrows(
+            TTransportException.class, () -> thriftClient().OpenSession(new TOpenSessionReq()));
+
+    assertEquals(6, requestCount(), "1 attempt + 5 retries");
+    assertExponentialSleeps(5);
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DEFAULT_HTTP_EXCEPTION_SQLSTATE, cause.getSQLState());
+    assertTrue(cause.getMessage().contains("502"), cause.getMessage());
+  }
+
+  @Test
+  void exhaustedUnavailableBudgetKeepsMainsRetryFailure() {
+    when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(1);
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503).withHeader("Retry-After", "1")));
+
+    TTransportException error =
+        assertThrows(
+            TTransportException.class, () -> thriftClient().OpenSession(new TOpenSessionReq()));
+
+    // Retry-After 1 s plus jitter does not fit a 1 s budget.
+    assertEquals(1, requestCount());
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), cause.getSQLState());
+    assertEquals(
+        503,
+        assertInstanceOf(DatabricksRetryHandlerException.class, cause.getCause()).getErrCode());
+  }
+
+  @Test
+  void unclassifiedRequestsKeepTheLegacyPolicy() throws Exception {
+    // CloudFetch, auth and feature-flag requests share this client without a SQL request type.
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(502)));
+    try (CloseableHttpResponse response =
+        httpClient.execute(new HttpPost(server.baseUrl() + PATH))) {
+      assertEquals(502, response.getStatusLine().getStatusCode());
+    }
+    server.resetAll();
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503)));
+    assertThrows(
+        DatabricksHttpException.class,
+        () -> httpClient.execute(new HttpPost(server.baseUrl() + PATH)));
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
+  }
+
+  @Test
+  void fetchResponseIsReadAfterRetry() throws Exception {
+    respondInOrder(
+        status(429),
+        reply(
+            "FetchResults",
+            new TCLIService.FetchResults_result()
+                .setSuccess(new TFetchResultsResp(success()).setHasMoreRows(false))));
+
+    TFetchResultsResp response = thriftClient().FetchResults(fetchRequest());
+
+    assertEquals(TStatusCode.SUCCESS_STATUS, response.getStatus().getStatusCode());
+    assertEquals(2, requestCount());
+  }
+}

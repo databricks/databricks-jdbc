@@ -129,7 +129,19 @@ public class DatabricksSdkClient implements IDatabricksClient {
       String customerUserAgentSegment,
       boolean responseCompressionEnabled,
       SqlRetryPolicy retryPolicy) {
-    HttpClient delegate = new SeaRetryingHttpClient(config.getHttpClient(), retryPolicy, config);
+    return buildApiClient(
+        config, customerUserAgentSegment, responseCompressionEnabled, retryPolicy, Thread::sleep);
+  }
+
+  @VisibleForTesting
+  static ApiClient buildApiClient(
+      DatabricksConfig config,
+      String customerUserAgentSegment,
+      boolean responseCompressionEnabled,
+      SqlRetryPolicy retryPolicy,
+      SeaRetryingHttpClient.Sleeper sleeper) {
+    HttpClient delegate =
+        new SeaRetryingHttpClient(config.getHttpClient(), retryPolicy, config, sleeper);
     // Always wrap the transport so CreateSession response headers can determine follow-up routing.
     HttpClient transport =
         request -> {

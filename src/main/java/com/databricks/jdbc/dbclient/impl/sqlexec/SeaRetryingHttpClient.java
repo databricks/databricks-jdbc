@@ -15,7 +15,6 @@ import com.databricks.sdk.core.retry.NoRetryStrategy;
 import com.databricks.sdk.core.retry.RequestBasedRetryStrategyPicker;
 import com.databricks.sdk.core.retry.RetryStrategy;
 import com.databricks.sdk.core.retry.RetryStrategyPicker;
-import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -53,11 +52,6 @@ final class SeaRetryingHttpClient implements HttpClient {
   private final RetryStrategyPicker sdkPicker;
   private final Sleeper sleeper;
 
-  SeaRetryingHttpClient(HttpClient delegate, SqlRetryPolicy policy, DatabricksConfig config) {
-    this(delegate, policy, config, Thread::sleep);
-  }
-
-  @VisibleForTesting
   SeaRetryingHttpClient(
       HttpClient delegate, SqlRetryPolicy policy, DatabricksConfig config, Sleeper sleeper) {
     this.delegate = delegate;

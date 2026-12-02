@@ -173,7 +173,7 @@ public class DatabricksHttpTTransport extends TTransport {
   }
 
   /** Binary protocol that tags each TCLIService call with its retry classification. */
-  static TProtocol newProtocol(DatabricksHttpTTransport transport) {
+  public static TProtocol newProtocol(DatabricksHttpTTransport transport) {
     return new TBinaryProtocol(transport) {
       @Override
       public void writeMessageBegin(TMessage message) throws TException {
