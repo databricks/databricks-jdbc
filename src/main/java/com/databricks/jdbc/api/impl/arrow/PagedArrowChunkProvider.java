@@ -27,13 +27,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * ThriftStreamingProvider} for consistency: uses Lock + Condition for signaling, ConcurrentHashMap
  * for indexed batch storage, and explicit batchesInMemory tracking for backpressure.
  *
- * <p>Used when UseBoundedSeaApi=1 AND EnableQueryResultDownload=0.
+ * <p>Used for paged inline Arrow results.
  */
 class PagedArrowChunkProvider implements ChunkProvider {
 
   private static final JdbcLogger LOGGER =
       JdbcLoggerFactory.getLogger(PagedArrowChunkProvider.class);
-  private static final String PREFETCH_THREAD_NAME = "sea-inline-prefetcher";
+  private static final String PREFETCH_THREAD_NAME = "paged-arrow-prefetcher";
 
   // Configuration
   private final int maxBatchesInMemory;
