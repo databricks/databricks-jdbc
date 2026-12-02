@@ -21,11 +21,13 @@ import com.databricks.jdbc.common.CompressionCodec;
 import com.databricks.jdbc.dbclient.IDatabricksHttpClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.sqlexec.DatabricksSdkClient;
+import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsResp;
 import com.databricks.jdbc.model.client.thrift.generated.TGetResultSetMetadataResp;
 import com.databricks.jdbc.model.client.thrift.generated.TRowSet;
 import com.databricks.jdbc.model.client.thrift.generated.TSparkArrowResultLink;
+import com.databricks.jdbc.model.core.ArrowBatch;
 import com.databricks.jdbc.model.core.ChunkLinkFetchResult;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
@@ -834,13 +836,32 @@ public class ArrowResultTest {
         new ResultManifest()
             .setFormat(Format.ARROW_BATCH)
             .setResultCompression(CompressionCodec.NONE)
-            .setSchema(new ResultSchema().setColumns(new ArrayList<>()).setColumnCount(0L));
+            .setSchema(
+                new ResultSchema()
+                    .setColumns(
+                        ImmutableList.of(
+                            new ColumnInfo().setTypeName(ColumnInfoTypeName.INT),
+                            new ColumnInfo().setTypeName(ColumnInfoTypeName.DOUBLE)))
+                    .setColumnCount(2L));
     ResultData resultData = new ResultData().setExternalLinks(getChunkLinks(0L, 0L, false));
+    setupMockResponse();
+    when(mockHttpClient.execute(isA(HttpUriRequest.class), eq(true))).thenReturn(httpResponse);
+    // The first link points at chunk 1; the continuation fetch returns the final link.
+    when(mockedSdkClient.getResultChunks(STATEMENT_ID, 1L, rowsInChunk))
+        .thenReturn(buildChunkLinkFetchResult(getChunkLinks(1L, rowsInChunk, true)));
 
     ArrowResult result =
         new ArrowResult(resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient);
     try {
       assertInstanceOf(StreamingChunkProvider.class, result.getChunkProvider());
+      long rows = 0;
+      while (result.next()) {
+        assertInstanceOf(Integer.class, result.getObject(0));
+        assertInstanceOf(Double.class, result.getObject(1));
+        rows++;
+      }
+      assertEquals(rowsInChunk * 2, rows);
+      verify(mockedSdkClient).getResultChunks(STATEMENT_ID, 1L, rowsInChunk);
     } finally {
       result.close();
     }
@@ -868,6 +889,35 @@ public class ArrowResultTest {
     } finally {
       result.close();
     }
+  }
+
+  @Test
+  public void testApcArrowBatchRejectsInlineBatchesWithExternalLinks() throws Exception {
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
+    DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
+    ResultManifest resultManifest =
+        new ResultManifest()
+            .setFormat(Format.ARROW_BATCH)
+            .setResultCompression(CompressionCodec.NONE)
+            .setSchema(new ResultSchema().setColumns(new ArrayList<>()).setColumnCount(0L));
+    ResultData resultData =
+        new ResultData()
+            .setArrowBatches(
+                Collections.singletonList(
+                    new ArrowBatch().setBatch(new byte[] {1}).setRowCount(1L)))
+            .setExternalLinks(getChunkLinks(0L, 0L, false));
+
+    DatabricksParsingException e =
+        assertThrows(
+            DatabricksParsingException.class,
+            () ->
+                new ArrowResult(
+                    resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient));
+    assertEquals(DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.name(), e.getSQLState());
+    assertEquals(DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.getCode(), e.getErrorCode());
   }
 
   @Test

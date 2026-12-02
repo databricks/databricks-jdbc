@@ -137,7 +137,7 @@ class PagedArrowChunkProvider implements ChunkProvider {
     notifyConsumerAdvanced();
 
     LOGGER.debug(
-        "SeaInlineArrowChunkProvider created: statement={}, maxBatches={}, endOfStream={}",
+        "PagedArrowChunkProvider created: statement={}, maxBatches={}, endOfStream={}",
         statementId.toSQLExecStatementId(),
         maxBatchesInMemory,
         endOfStream);
@@ -209,7 +209,7 @@ class PagedArrowChunkProvider implements ChunkProvider {
   public void close() {
     if (closed) return;
 
-    LOGGER.debug("Closing SeaInlineArrowChunkProvider, total rows: {}", totalRowCount.get());
+    LOGGER.debug("Closing PagedArrowChunkProvider, total rows: {}", totalRowCount.get());
     closed = true;
 
     notifyConsumerAdvanced();

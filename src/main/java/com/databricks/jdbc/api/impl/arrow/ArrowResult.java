@@ -13,6 +13,7 @@ import com.databricks.jdbc.common.CompressionCodec;
 import com.databricks.jdbc.dbclient.IDatabricksHttpClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.http.DatabricksHttpClientFactory;
+import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
@@ -78,6 +79,16 @@ public class ArrowResult implements IExecutionResult {
     } else {
       IDatabricksConnectionContext connectionContext = session.getConnectionContext();
       if (resultManifest.getFormat() == Format.ARROW_BATCH) {
+        if (hasExternalLinks(resultData)
+            && resultData.getArrowBatches() != null
+            && !resultData.getArrowBatches().isEmpty()) {
+          // Inline batches would be silently dropped by the remote provider.
+          throw new DatabricksParsingException(
+              "ARROW_BATCH result contains both arrow_batches and external_links",
+              null,
+              DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.name(),
+              DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.getCode());
+        }
         if (hasExternalLinks(resultData)) {
           LOGGER.debug(
               "Creating ArrowResult with remote links for statementId: {}",
