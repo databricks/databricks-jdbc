@@ -117,7 +117,7 @@ class TimeColumnPlanTest {
       for (int row = 0; row < 2; row++) {
         assertTrue(iterator.nextRow());
         Object value =
-            ArrowStreamResult.getObjectWithComplexTypeHandling(
+            ArrowResult.getObjectWithComplexTypeHandling(
                 session, iterator, 0, ColumnInfoTypeName.ARRAY, "ARRAY<TIME(6)>", new ColumnInfo());
         assertEquals("[\"" + clock + "\"]", value.toString());
       }
@@ -125,10 +125,10 @@ class TimeColumnPlanTest {
       assertSame(observed.get(0), observed.get(1));
       if (complex) {
         when(context.isGeoSpatialSupportEnabled()).thenReturn(true);
-        ArrowStreamResult.getObjectWithComplexTypeHandling(
+        ArrowResult.getObjectWithComplexTypeHandling(
             session, iterator, 0, ColumnInfoTypeName.ARRAY, "ARRAY<TIME(6)>", new ColumnInfo());
         assertNotSame(observed.get(0), observed.get(2));
-        ArrowStreamResult.getObjectWithComplexTypeHandling(
+        ArrowResult.getObjectWithComplexTypeHandling(
             session, iterator, 0, ColumnInfoTypeName.ARRAY, "ARRAY<TIME(6)>", new ColumnInfo());
         assertSame(observed.get(2), observed.get(3));
       }
