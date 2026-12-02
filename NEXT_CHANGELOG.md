@@ -7,7 +7,7 @@
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
 
 ### Updated
-- SEA CreateSession now honors wall-clock `TemporarilyUnavailableRetryTimeout` (default 900 s) for HTTP 503 and `RateLimitRetryTimeout` (default 120 s) for HTTP 429, failing with `CONNECTION_ERROR` / `RATE_LIMIT_EXCEEDED` on exhaustion instead of stopping after four SDK attempts. Setting `TemporarilyUnavailableRetry=0` / `RateLimitRetry=0` now disables these retries; previously, those opt-outs were ignored and four attempts were made.
+- SEA CreateSession now honors wall-clock `TemporarilyUnavailableRetryTimeout` (default 900 s) for HTTP 503 and `RateLimitRetryTimeout` (default 120 s) for HTTP 429, failing with `CONNECTION_ERROR` / `RATE_LIMIT_EXCEEDED` on exhaustion instead of stopping after four SDK attempts. Setting `TemporarilyUnavailableRetry=0` / `RateLimitRetry=0` now disables these retries; previously, those opt-outs were ignored and four attempts were made. Malformed timeout values now fail the connection when the corresponding retry is enabled.
 - Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
 - Updated bundled Commons Codec to 1.23.0 to address CVE-2026-119078.
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
