@@ -8,6 +8,7 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,19 +25,25 @@ import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.sdk.core.ApiClient;
+import com.databricks.sdk.core.CredentialsProvider;
 import com.databricks.sdk.core.DatabricksConfig;
 import com.databricks.sdk.core.DatabricksError;
 import com.databricks.sdk.core.DatabricksException;
+import com.databricks.sdk.core.HeaderFactory;
 import com.databricks.sdk.core.commons.CommonsHttpClient;
 import com.databricks.sdk.core.http.Request;
 import com.databricks.sdk.service.sql.StatementResponse;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.http.Fault;
+import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -437,13 +444,39 @@ class SeaSqlRetryFixtureTest {
 
   @Test
   void retriedRequestsAreReauthenticated() throws Exception {
+    AtomicInteger tokens = new AtomicInteger();
+    config =
+        new DatabricksConfig()
+            .setHost(server.baseUrl())
+            .setCredentialsProvider(
+                new CredentialsProvider() {
+                  @Override
+                  public String authType() {
+                    return "rotating-test-token";
+                  }
+
+                  @Override
+                  public HeaderFactory configure(DatabricksConfig unused) {
+                    return () ->
+                        Collections.singletonMap(
+                            "Authorization", "Bearer token-" + tokens.incrementAndGet());
+                  }
+                })
+            .setHttpClient(new CommonsHttpClient.Builder().withTimeoutSeconds(30).build());
     respondInOrder(STATUS, status(503), json("{\"state\":\"RUNNING\"}"));
 
     client("").checkStatementAlive(StatementId.deserialize("stmt"));
 
-    server
-        .findAll(anyRequestedFor(urlPathEqualTo(STATUS)))
-        .forEach(request -> assertEquals("Bearer token", request.getHeader("Authorization")));
     assertEquals(2, requests(STATUS));
+    // The attempt that got the 503 came first; the one that got 200 is the retry.
+    Map<Integer, String> tokenByStatus = new HashMap<>();
+    for (ServeEvent event : server.getAllServeEvents()) {
+      tokenByStatus.put(
+          event.getResponse().getStatus(), event.getRequest().getHeader("Authorization"));
+    }
+    String first = tokenByStatus.get(503);
+    String retried = tokenByStatus.get(200);
+    assertNotEquals(first, retried, "the retry asked for a new token");
+    assertEquals("Bearer token-" + tokens.get(), retried, "the retry carries the newest token");
   }
 }
