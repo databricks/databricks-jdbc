@@ -3,6 +3,7 @@ package com.databricks.jdbc.dbclient.impl.http;
 import static com.databricks.jdbc.common.DatabricksJdbcConstants.THRIFT_ERROR_MESSAGE_HEADER;
 
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
 import com.databricks.jdbc.exception.DatabricksRetryHandlerException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
@@ -10,6 +11,7 @@ import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.http.Header;
 import org.apache.http.HttpResponse;
 import org.apache.http.HttpResponseInterceptor;
 import org.apache.http.HttpStatus;
@@ -35,10 +37,23 @@ public class DatabricksHttpRetryHandler
   private static final int MIN_BACKOFF_INTERVAL = 1000; // 1s
   private static final int MAX_RETRY_INTERVAL = 10 * 1000; // 10s
 
+  /** Context attribute holding the {@link SqlRetryPolicy.Attempts} of a classified SQL request. */
+  public static final String SQL_RETRY_ATTEMPTS_KEY = "databricks.sqlRetryAttempts";
+
+  private static final String SQL_RETRY_DELAY_KEY = "databricks.sqlRetryDelay";
+
   private final IDatabricksConnectionContext connectionContext;
+  private volatile SqlRetryPolicy sqlRetryPolicy;
 
   public DatabricksHttpRetryHandler(IDatabricksConnectionContext connectionContext) {
     this.connectionContext = connectionContext;
+  }
+
+  @VisibleForTesting
+  DatabricksHttpRetryHandler(
+      IDatabricksConnectionContext connectionContext, SqlRetryPolicy sqlRetryPolicy) {
+    this.connectionContext = connectionContext;
+    this.sqlRetryPolicy = sqlRetryPolicy;
   }
 
   /**
@@ -68,6 +83,11 @@ public class DatabricksHttpRetryHandler
    */
   @Override
   public void process(HttpResponse httpResponse, HttpContext httpContext) throws IOException {
+    SqlRetryPolicy.Attempts attempts = sqlAttempts(httpContext);
+    if (attempts != null) {
+      processSqlResponse(httpResponse, httpContext, attempts);
+      return;
+    }
     int statusCode = httpResponse.getStatusLine().getStatusCode();
     if (!isStatusCodeRetryable(statusCode)) {
       // If the status code is not retryable, then no processing is needed for retry
@@ -85,6 +105,32 @@ public class DatabricksHttpRetryHandler
     initializeRetryAccumulatedTimeIfNotExist(httpContext);
 
     // Throw an exception to trigger the retry mechanism
+    throw retryFailure(httpResponse, statusCode);
+  }
+
+  private void processSqlResponse(
+      HttpResponse httpResponse, HttpContext httpContext, SqlRetryPolicy.Attempts attempts)
+      throws DatabricksRetryHandlerException {
+    int statusCode = httpResponse.getStatusLine().getStatusCode();
+    if (statusCode < HttpStatus.SC_BAD_REQUEST) {
+      return;
+    }
+    Header retryAfter = httpResponse.getFirstHeader(RETRY_AFTER_HEADER);
+    long delay =
+        sqlRetryPolicy()
+            .delayAfterStatus(
+                attempts, statusCode, retryAfter == null ? null : retryAfter.getValue());
+    if (delay != SqlRetryPolicy.STOP) {
+      httpContext.setAttribute(SQL_RETRY_DELAY_KEY, delay);
+    } else if (!isStatusCodeRetryable(statusCode)) {
+      // Keep main's final error: statuses it never intercepted reach the caller's HTTP check.
+      return;
+    }
+    throw retryFailure(httpResponse, statusCode);
+  }
+
+  private static DatabricksRetryHandlerException retryFailure(
+      HttpResponse httpResponse, int statusCode) {
     String errorReason;
     if (httpResponse.containsHeader(THRIFT_ERROR_MESSAGE_HEADER)) {
       errorReason = httpResponse.getFirstHeader(THRIFT_ERROR_MESSAGE_HEADER).getValue();
@@ -95,7 +141,7 @@ public class DatabricksHttpRetryHandler
         String.format(
             "Retry failure. HTTP response code: %s, Error Message: %s", statusCode, errorReason);
     LOGGER.debug(errorMessage);
-    throw new DatabricksRetryHandlerException(errorMessage, statusCode);
+    return new DatabricksRetryHandlerException(errorMessage, statusCode);
   }
 
   /**
@@ -128,6 +174,10 @@ public class DatabricksHttpRetryHandler
    */
   @Override
   public boolean retryRequest(IOException exception, int executionCount, HttpContext context) {
+    SqlRetryPolicy.Attempts attempts = sqlAttempts(context);
+    if (attempts != null) {
+      return retrySqlRequest(exception, context, attempts);
+    }
     // check if retrying this status code is supported
     int statusCode = getErrorCodeFromException(exception);
     if (!isStatusCodeRetryable(statusCode)) {
@@ -222,6 +272,41 @@ public class DatabricksHttpRetryHandler
     doSleepForDelay(delayMillis);
 
     return true;
+  }
+
+  private boolean retrySqlRequest(
+      IOException exception, HttpContext context, SqlRetryPolicy.Attempts attempts) {
+    long delay;
+    if (exception instanceof DatabricksRetryHandlerException) {
+      // process() decided the status retry and stored its delay.
+      Object pending = context.getAttribute(SQL_RETRY_DELAY_KEY);
+      context.removeAttribute(SQL_RETRY_DELAY_KEY);
+      if (!(pending instanceof Long)) {
+        return false;
+      }
+      delay = (Long) pending;
+    } else {
+      delay = sqlRetryPolicy().delayAfterException(attempts, exception);
+      if (delay == SqlRetryPolicy.STOP) {
+        return false;
+      }
+    }
+    doSleepForDelay(delay);
+    return true;
+  }
+
+  private static SqlRetryPolicy.Attempts sqlAttempts(HttpContext context) {
+    Object attempts = context == null ? null : context.getAttribute(SQL_RETRY_ATTEMPTS_KEY);
+    return attempts instanceof SqlRetryPolicy.Attempts ? (SqlRetryPolicy.Attempts) attempts : null;
+  }
+
+  private SqlRetryPolicy sqlRetryPolicy() {
+    SqlRetryPolicy policy = sqlRetryPolicy;
+    if (policy == null) {
+      policy = SqlRetryPolicy.from(connectionContext);
+      sqlRetryPolicy = policy;
+    }
+    return policy;
   }
 
   @VisibleForTesting

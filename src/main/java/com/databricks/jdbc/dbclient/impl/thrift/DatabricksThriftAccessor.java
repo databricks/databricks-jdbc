@@ -36,7 +36,6 @@ import org.apache.http.HttpException;
 import org.apache.thrift.TBase;
 import org.apache.thrift.TException;
 import org.apache.thrift.TFieldIdEnum;
-import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TTransportException;
 
 final class DatabricksThriftAccessor {
@@ -720,7 +719,7 @@ final class DatabricksThriftAccessor {
             endpointUrl,
             databricksConfig,
             connectionContext);
-    return new TCLIService.Client(new TBinaryProtocol(transport));
+    return new TCLIService.Client(DatabricksHttpTTransport.newProtocol(transport));
   }
 
   /**

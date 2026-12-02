@@ -26,6 +26,9 @@ import com.databricks.jdbc.dbclient.impl.common.ClientConfigurator;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.common.TimeoutHandler;
 import com.databricks.jdbc.dbclient.impl.common.TracingUtil;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRequestType;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
+import com.databricks.jdbc.dbclient.impl.sqlexec.SeaRetryingHttpClient.SqlRequest;
 import com.databricks.jdbc.exception.*;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
@@ -80,11 +83,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
   private final String customerUserAgentSegment;
   private volatile ApiClient apiClient;
 
-  private static final class CreateSessionHttpRequest extends Request {
+  private static final class CreateSessionHttpRequest extends SqlRequest {
     boolean realtimeSession;
 
     CreateSessionHttpRequest(String path, String body) {
-      super(Request.POST, path, body);
+      super(SqlRequestType.CREATE_SESSION, Request.POST, path, body);
     }
   }
 
@@ -116,18 +119,19 @@ public class DatabricksSdkClient implements IDatabricksClient {
     return buildApiClient(
         clientConfigurator.getDatabricksConfig(),
         customerUserAgentSegment,
-        connectionContext.isSeaResponseCompressionEnabled());
+        connectionContext.isSeaResponseCompressionEnabled(),
+        SqlRetryPolicy.from(connectionContext));
   }
 
   @VisibleForTesting
   static ApiClient buildApiClient(
       DatabricksConfig config,
       String customerUserAgentSegment,
-      boolean responseCompressionEnabled) {
-    HttpClient transport = config.getHttpClient();
-    HttpClient delegate = transport;
+      boolean responseCompressionEnabled,
+      SqlRetryPolicy retryPolicy) {
+    HttpClient delegate = new SeaRetryingHttpClient(config.getHttpClient(), retryPolicy, config);
     // Always wrap the transport so CreateSession response headers can determine follow-up routing.
-    transport =
+    HttpClient transport =
         request -> {
           if (customerUserAgentSegment != null) {
             String userAgent = request.getHeaders().get("User-Agent");
@@ -148,7 +152,12 @@ public class DatabricksSdkClient implements IDatabricksClient {
           }
           return response;
         };
-    return new ApiClient.Builder().withDatabricksConfig(config).withHttpClient(transport).build();
+    ApiClient.Builder builder =
+        new ApiClient.Builder().withDatabricksConfig(config).withHttpClient(transport);
+    if (!config.getDisableRetries()) {
+      builder.withRetryStrategyPicker(SeaRetryingHttpClient.retryStrategyPicker(config));
+    }
+    return builder.build();
   }
 
   @Override
@@ -279,7 +288,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
             .setWarehouseId(((Warehouse) sessionInfo.computeResource()).getWarehouseId());
     String path = sessionPath(sessionInfo);
     try {
-      Request req = new Request(Request.DELETE, path);
+      Request req = new SqlRequest(SqlRequestType.CLOSE_SESSION, Request.DELETE, path);
       req.withHeaders(getHeaders("deleteSession"));
       if (!sessionInfo.realtimeSession()) {
         ApiClient.setQuery(req, request);
@@ -350,7 +359,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
     ExecuteStatementResponse response;
     try {
       Request req =
-          new Request(
+          new SqlRequest(
+              statementType == StatementType.METADATA
+                  ? SqlRequestType.EXECUTE_METADATA_QUERY
+                  : SqlRequestType.EXECUTE_STATEMENT,
               Request.POST,
               statementCollectionPath(session.getSessionInfo()),
               apiClient.serialize(request));
@@ -431,8 +443,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
       String getStatusPath = statementPath(typedStatementId);
       try {
         Request req =
-            new Request(
-                Request.GET, getStatusPath, serializeStatementRequest(typedStatementId, request));
+            new SqlRequest(
+                SqlRequestType.GET_STATEMENT_STATUS,
+                Request.GET,
+                getStatusPath,
+                serializeStatementRequest(typedStatementId, request));
         req.withHeaders(getHeaders("getStatement"));
         response = wrapGetStatementResponse(apiClient.execute(req, GetStatementResponse.class));
         updateSessionVersion(session, response.getStatus());
@@ -567,7 +582,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
     ExecuteStatementResponse response;
     try {
       Request req =
-          new Request(
+          new SqlRequest(
+              SqlRequestType.EXECUTE_STATEMENT,
               Request.POST,
               statementCollectionPath(session.getSessionInfo()),
               apiClient.serialize(request));
@@ -610,7 +626,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
     // Use lightweight /status endpoint (~100 bytes) instead of full GetStatement (~21KB)
     String statusPath = statementPath(typedStatementId) + "/status";
     try {
-      Request req = new Request(Request.GET, statusPath, (String) null);
+      Request req =
+          new SqlRequest(SqlRequestType.GET_STATEMENT_STATUS, Request.GET, statusPath, null);
       req.withHeaders(getHeaders("getStatementStatus"));
       StatementStatus status = apiClient.execute(req, StatementStatus.class);
       StatementState state = status.getState();
@@ -641,8 +658,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
     GetStatementResponse response;
     try {
       Request req =
-          new Request(
-              Request.GET, getStatusPath, serializeStatementRequest(typedStatementId, request));
+          new SqlRequest(
+              SqlRequestType.GET_STATEMENT_STATUS,
+              Request.GET,
+              getStatusPath,
+              serializeStatementRequest(typedStatementId, request));
       req.withHeaders(getHeaders("getStatement"));
       response = apiClient.execute(req, GetStatementResponse.class);
     } catch (IOException e) {
@@ -682,7 +702,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
     String path = statementPath(typedStatementId);
     try {
       Request req =
-          new Request(Request.DELETE, path, serializeStatementRequest(typedStatementId, request));
+          new SqlRequest(
+              SqlRequestType.CLOSE_STATEMENT,
+              Request.DELETE,
+              path,
+              serializeStatementRequest(typedStatementId, request));
       req.withHeaders(getHeaders("closeStatement"));
       apiClient.execute(req, Void.class);
     } catch (IOException e) {
@@ -701,7 +725,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
     String path = statementPath(typedStatementId) + "/cancel";
     try {
       Request req =
-          new Request(Request.POST, path, serializeStatementRequest(typedStatementId, request));
+          new SqlRequest(
+              SqlRequestType.CANCEL_STATEMENT,
+              Request.POST,
+              path,
+              serializeStatementRequest(typedStatementId, request));
       req.withHeaders(getHeaders("cancelStatement"));
       apiClient.execute(req, Void.class);
     } catch (IOException e) {
@@ -728,7 +756,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
     }
     try {
       Request req =
-          new Request(Request.GET, path, serializeStatementRequest(typedStatementId, request));
+          new SqlRequest(
+              SqlRequestType.GET_RESULT_CHUNKS,
+              Request.GET,
+              path,
+              serializeStatementRequest(typedStatementId, request));
       req.withHeaders(getHeaders("getStatementResultN"));
       ResultData resultData = apiClient.execute(req, ResultData.class);
       return buildChunkLinkFetchResult(resultData.getExternalLinks());
@@ -803,7 +835,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
     }
     try {
       Request req =
-          new Request(Request.GET, path, serializeStatementRequest(typedStatementId, request));
+          new SqlRequest(
+              SqlRequestType.GET_RESULT_CHUNKS,
+              Request.GET,
+              path,
+              serializeStatementRequest(typedStatementId, request));
       req.withHeaders(getHeaders("getStatementResultN"));
       return apiClient.execute(req, ResultData.class);
     } catch (DatabricksException e) {

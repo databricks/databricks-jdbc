@@ -4,6 +4,9 @@ import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.common.util.ValidationUtil;
 import com.databricks.jdbc.dbclient.IDatabricksHttpClient;
 import com.databricks.jdbc.dbclient.impl.common.TracingUtil;
+import com.databricks.jdbc.dbclient.impl.http.DatabricksHttpRetryHandler;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRequestType;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
 import com.databricks.jdbc.exception.DatabricksHttpException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
@@ -18,9 +21,14 @@ import java.util.Map;
 import org.apache.http.HttpEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.protocol.HttpClientContext;
 import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.util.EntityUtils;
 import org.apache.thrift.TConfiguration;
+import org.apache.thrift.TException;
+import org.apache.thrift.protocol.TBinaryProtocol;
+import org.apache.thrift.protocol.TMessage;
+import org.apache.thrift.protocol.TProtocol;
 import org.apache.thrift.transport.TTransport;
 import org.apache.thrift.transport.TTransportException;
 
@@ -38,6 +46,7 @@ public class DatabricksHttpTTransport extends TTransport {
   private final ByteArrayOutputStream requestBuffer;
   private ByteArrayInputStream responseBuffer;
   private final IDatabricksConnectionContext connectionContext;
+  private SqlRequestType requestType;
   DatabricksConfig databricksConfig;
 
   public DatabricksHttpTTransport(
@@ -125,7 +134,7 @@ public class DatabricksHttpTTransport extends TTransport {
 
     // Execute the request and handle the response
     long httpRequestStartTime = System.currentTimeMillis();
-    try (CloseableHttpResponse response = httpClient.execute(request)) {
+    try (CloseableHttpResponse response = executeRequest(request)) {
 
       ValidationUtil.checkHTTPError(response);
 
@@ -149,6 +158,29 @@ public class DatabricksHttpTTransport extends TTransport {
       LOGGER.error(e, errorMessage);
       throw new TTransportException(TTransportException.UNKNOWN, errorMessage, e);
     }
+  }
+
+  private CloseableHttpResponse executeRequest(HttpPost request) throws DatabricksHttpException {
+    SqlRequestType type = requestType;
+    requestType = null;
+    if (type == null) {
+      return httpClient.execute(request);
+    }
+    HttpClientContext context = HttpClientContext.create();
+    context.setAttribute(
+        DatabricksHttpRetryHandler.SQL_RETRY_ATTEMPTS_KEY, SqlRetryPolicy.Attempts.begin(type));
+    return httpClient.execute(request, context);
+  }
+
+  /** Binary protocol that tags each TCLIService call with its retry classification. */
+  static TProtocol newProtocol(DatabricksHttpTTransport transport) {
+    return new TBinaryProtocol(transport) {
+      @Override
+      public void writeMessageBegin(TMessage message) throws TException {
+        transport.requestType = SqlRequestType.fromThriftMethod(message.name);
+        super.writeMessageBegin(message);
+      }
+    };
   }
 
   @Override
