@@ -50,9 +50,9 @@ where the server closed the connection ("Remote host terminated the handshake", 
 `EOFException` cause), and an `UnknownHostException` whose message reports a temporary resolver
 failure ("Temporary failure in name resolution", "try again"). Any other `UnknownHostException`
 is permanent, including the JDK negative-cache form that carries only the host name and musl's
-"Name does not resolve". Any other `SSLHandshakeException`, such as a fatal `handshake_failure` or `protocol_version`
-alert or "No appropriate protocol", is a client configuration error and fails at once, as on
-main. Certificate failures are any cause that is a `CertificateException`,
+"Name does not resolve". Any other `SSLHandshakeException`, such as a fatal `handshake_failure`
+or `protocol_version` alert or "No appropriate protocol", is a client configuration error and
+fails at once, as on main. Certificate failures are any cause that is a `CertificateException`,
 `CertPathValidatorException`, `CertPathBuilderException` or `SSLPeerUnverifiedException`.
 
 A valid `Retry-After` is one that parses as delta seconds or an HTTP-date. An empty or malformed
@@ -77,6 +77,11 @@ Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s p
 
 `RateLimitRetry=0` and `TemporarilyUnavailableRetry=0` turn off 429 and 503 retries.
 `ApiRetriableHttpCodes` makes its codes retryable for every request type.
+
+Each client builds its policy once. The connection URL is validated when it is parsed: a
+malformed timeout or `ApiRetriableHttpCodes` fails the connection with `INPUT_VALIDATION_ERROR`
+naming the parameter. As in #1847, timeouts of disabled retries (`RateLimitRetryTimeout` with
+`RateLimitRetry=0`, `ApiRetryTimeout` without `ApiRetriableHttpCodes`) are not read.
 
 ## Differences from the kernel
 
@@ -117,7 +122,9 @@ transport's HTTP status check. On SEA, a failure the SDK would have retried rais
 `DatabricksException` with the `DatabricksError` as its cause. Any other failure surfaces as the
 `DatabricksError` itself. An interrupted backoff raises `InterruptedIOException`. The Thrift
 transport turns it into a `THREAD_INTERRUPTED_ERROR` exception, which callers receive as the cause
-of the accessor's usual `SQLException`. SEA keeps the SDK's `DatabricksException`.
+of the accessor's usual `SQLException`. In the Thrift status poll loops it takes the existing
+interrupt path instead: the operation is cancelled and `THREAD_INTERRUPTED_ERROR` is raised. SEA
+keeps the SDK's `DatabricksException`.
 
 ## Unchanged paths
 
@@ -132,6 +139,17 @@ empty response. It never re-sends after connect, unknown-host, timeout or TLS er
 under each SEA policy attempt, so a status poll or close that keeps hitting connection resets is
 sent up to 24 times (main: 16). It stays because SDK token, OIDC discovery and Azure MSI requests
 call the client directly, and it is their only retry.
+
+## Limitations
+
+Neither limitation is a regression, because main retried neither failure.
+
+- **Thrift response bodies.** The transport reads the response body after the HTTP client
+  returns, outside the retry handler. A connection reset, premature EOF or read timeout while
+  reading the body of an idempotent response is not retried.
+- **Temporary DNS failures.** These effectively get one retry, and it fails. The retry runs about
+  2 s later, while the JDK negative cache (10 s by default) still holds the failed lookup. The
+  cache rethrows the failure with only the host name, which counts as permanent.
 
 ## Follow-ups
 
