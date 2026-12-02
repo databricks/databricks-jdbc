@@ -38,7 +38,7 @@ public final class ApcSeaSmoke {
       try {
         String connectionId = ((IDatabricksConnection) connection).getConnectionId();
         connectionIdOutcome =
-            connectionId.startsWith("s|a|")
+            connectionId.startsWith("a|")
                 ? "SEA_APC"
                 : connectionId.startsWith("t|") ? "THRIFT" : "OTHER";
       } catch (RuntimeException error) {

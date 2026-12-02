@@ -1,4 +1,4 @@
-# APC SEA live staging matrix, AC1–AC29 (2026-11-23)
+# APC SEA live staging matrix, AC1–AC29 (2026-11-23; latest-stack retest 2026-12-02)
 
 Sanitized live evidence for the cumulative JDBC stack through PR #1835. No credential, raw
 session ID, statement ID, cluster ID, or workspace ID is recorded.
@@ -16,41 +16,41 @@ session ID, statement ID, cluster ID, or workspace ID is recorded.
 | Runtime | `19.x-photon-scala2.13` |
 | APC cluster | `RUNNING` |
 | Warehouse | Temporary standard and Real-Time warehouses deleted; dogfood AC20 warehouse retained |
-| Driver under test | `854809f5caee6ff05d20213016dcc2fb6c3f4b8e` |
+| Driver under test | `8e2bbd1cea83c6dbfc61c0642ba69da7e668a0bc` |
 
 ## AC1–AC29 matrix
 
 | AC | Live outcome | Evidence / gate |
 | --- | --- | --- |
-| AC1 | **PASS** | Staging flag-absent no-override routed Thrift; dogfood flag-ON no-override routed SEA APC. Both passed `SELECT 1`. |
-| AC2 | **PASS** | Explicit SEA opened an APC session and `SELECT 1` passed; Thrift control passed. |
-| AC3 | **FAIL** | SEA execute/fetch, timeout, and heartbeat probes passed, but `Connection.getConnectionId()` threw `NullPointerException`; this prevents the required compound-ID close lifecycle. Thrift returned a valid connection ID. |
+| AC1 | **PASS** | Staging flag-OFF routed Thrift even with `UseThriftClient=0`; dogfood flag-ON routed SEA APC. Both passed `SELECT 1`. |
+| AC2 | **PASS** | On flag-ON dogfood, APC SEA opened a session and `SELECT 1` passed; explicit Thrift control passed. |
+| AC3 | **PASS** | Latest-stack retest: SEA execute and `Connection.getConnectionId()` passed with the required `a\|orgId\|clusterId\|sessionId` shape, and `Driver.closeConnection` closed that serialized session successfully. |
 | AC4 | **PASS** | Ten JDBC values and classes matched Thrift exactly. |
-| AC5 | **PASS** | SEA and Thrift independently returned matching `getCatalogs/getSchemas/getTables/getColumns` row counts (51/1/1/8). Every SEA request used `ARROW_STREAM` and the matching metadata-operation header; the fully-sync header was present only with `EnableSeaSyncMetadata=1`, and the require-native header was present with explicit `EnableThriftNativeMetadata=1`. All live responses used native Arrow attachments and produced the expected JDBC column counts. |
+| AC5 | **FAIL** | Latest-stack metadata calls fail before returning rows: the driver sends APC metadata with `disposition=INLINE`, while the server now requires `INLINE_OR_EXTERNAL_LINKS` for every APC statement. |
 | AC6 | **PASS** | Prepared scalar BIGINT and STRING binds returned expected values on SEA and Thrift. |
 | AC7 | **BLOCKED** | Arrow-unavailable routing requires an AIX/PowerPC host and cannot be injected from this client. |
 | AC8 | **PARTIAL** | With cloud download disabled, `UseBoundedSeaApi=0/1` selected SEA with `cloud_fetch=false` and bounded mode false/true respectively; `SELECT 1` passed. Inline-only multi-page validation remains gated by SC-258787. |
 | AC9 | **BLOCKED** | Server APC-unsupported/KP001 responses cannot be injected from this client. |
-| AC10 | **FAIL** | INFO telemetry output did not contain the token, workspace, or cluster ID, and connection/context strings were clean; however, `DatabricksSession.toString()` contained the raw workspace ID. |
+| AC10 | **FAIL** | Latest-stack retest: diagnostics did not contain the token or cluster ID and connection/context strings were clean, but `DatabricksSession.toString()` still exposed the raw workspace ID. |
 | AC11 | **PASS** | Dedicated standard and Real-Time warehouses each opened with the expected session mode, returned 100,000 ordered rows with checksum `4,999,950,000`, cancelled a running statement, reused the session, and closed cleanly. The six standard/Real-Time bounded/unbounded lifecycle wire-fixture cases passed with exact methods, URLs, bodies, and headers. Both temporary warehouses were deleted. |
 | AC12 | **PASS** | SEA and Thrift each returned 100,000 ordered rows with identical checksum when direct results were disabled. |
 | AC13 | **PASS** | SEA and Thrift returned identical type codes and classes for BOOLEAN, TINYINT, SMALLINT, INT, BIGINT, FLOAT, DOUBLE, DECIMAL, DATE, and TIMESTAMP. |
 | AC14 | **PASS** | SEA and Thrift each returned 100,000 ordered rows with identical checksum, with direct results both enabled and disabled. |
 | AC15 | **PASS** | One-row and empty-result schema passed; `SET spark.sql.ansi.enabled` returned a two-column row on both SEA and Thrift. |
-| AC16 | **PASS** | On DBR 18, all four scoped metadata operations returned `COLUMN_BASED_SET` with inline `columnar_data` and the expected 51/1/1/8 rows; on DBR 19, the same operations returned `ARROW_STREAM` attachments with identical JDBC results. The deterministic same-connection response-switch test verifies that decoding is selected per response rather than cached from the prior operation. |
+| AC16 | **FAIL** | The prior DBR 18 `COLUMN_BASED_SET` and DBR 19 `ARROW_STREAM` evidence passed, but the latest-stack dogfood retest cannot reach decoding because APC metadata is rejected for using `disposition=INLINE` instead of `INLINE_OR_EXTERNAL_LINKS`. |
 | AC17 | **PASS** | `EnableNativeBatching=1` inserted three parameter sets, returned three count entries, and persisted three rows. Scratch schema cleanup passed. |
 | AC18 | **PASS** | `setQueryTimeout(1)` raised `DatabricksTimeoutException` on both routes. SEA reported `STATEMENT_EXECUTION_TIMEOUT`; Thrift reported `OPERATION_TIMEOUT_ERROR`. |
-| AC19 | **PASS** | On staging and flag-ON dogfood, `UseThriftClient=0` selected `DatabricksSdkClient` and `UseThriftClient=1` selected `DatabricksThriftServiceClient`; all probes passed `SELECT 1`. |
+| AC19 | **PASS** | `UseThriftClient=0` deferred APC routing to the server flag: staging flag-OFF selected Thrift and dogfood flag-ON selected SEA. `UseThriftClient=1` selected Thrift; all probes passed `SELECT 1`. |
 | AC20 | **PASS** | Warehouse routing followed only `enableSqlExecForJdbc`: staging evaluated APC=false/warehouse=true and selected `SEA_WAREHOUSE`; dogfood evaluated APC=true/warehouse=false and selected Thrift. Both passed `SELECT 1`. The dogfood connection required the warehouse-advertised host and a token minted for that host; the shared SPOG token had the wrong audience. |
-| AC21 | **PASS** | On flag-ON dogfood, `TreatMetadataCatalogNameAsPattern=1` selected Thrift while default selected SEA. On staging, explicit `UseThriftClient=0` plus pattern selected SEA. All probes passed `SELECT 1`. |
+| AC21 | **PASS** | `TreatMetadataCatalogNameAsPattern=1` selected Thrift on both flag-OFF staging and flag-ON dogfood, while dogfood without that option selected SEA. All probes passed `SELECT 1`. |
 | AC22 | **PASS** (statement batch) | The first statement committed, the intentionally invalid second statement failed, and the third did not execute. The SC-258842 DDL vehicle remains separately gated. |
 | AC23 | **BLOCKED** | A CreateSession response without `negotiated_protocol_version` cannot be injected from this client. |
 | AC24 | **PASS** | With heartbeat enabled at a 10-second interval, a completed APC result remained open for 35 seconds and emitted zero statement GET/status requests. |
-| AC25 | **FAIL** | APC SEA `getConnectionId()` fails before producing the required round-trippable compound session ID, so `Driver.closeConnection` cannot exercise the required APC compute target. |
+| AC25 | **PASS** | Latest-stack retest produced the required round-trippable compound session ID and `Driver.closeConnection` successfully closed through the APC backend-compute target. |
 | AC26 | **PASS** | An ordinary non-metadata `SELECT 1` sent `format=ARROW_BATCH`; the returned manifest was also `ARROW_BATCH`, and the row passed. Nineteen focused wire-model and result-factory format cases passed. JDBC metadata operations remain intentionally `ARROW_STREAM`. |
-| AC27 | **PASS** | Sustained live query produced seven RUNNING polls and one terminal poll; every RUNNING response carried zero result-payload bytes. All 100,000 rows were ordered with checksum `4,999,950,000`. |
+| AC27 | **PASS** | The original sustained run produced seven RUNNING polls and one terminal poll with zero RUNNING result-payload bytes. Latest-stack direct-results enabled/disabled runs each returned 100,000 ordered rows with checksum `4,999,950,000`; the dogfood runtime lacks the probe's `sleep` function, so the sustained wire fixture was not repeated there. |
 | AC28 | **PASS** | Live SAFE config is default OFF with a dogfood override ON. Driver evaluation selected Thrift by default on staging and SEA APC by default on dogfood. |
-| AC29 | **FAIL** | Scalar binds passed, but an ARRAY supplied through `setObject` produced generic `DatabricksSQLFeatureNotSupportedException` / `UNSUPPORTED_OPERATION` / vendor code 0 instead of `UNSUPPORTED_APC_PARAMETER` / code 1045. No query executed. |
+| AC29 | **FAIL** | Retest unchanged: scalar/native-batch behavior passed, but an ARRAY supplied through `setObject` produced generic `DatabricksSQLFeatureNotSupportedException` / `UNSUPPORTED_OPERATION` / vendor code 0 instead of `UNSUPPORTED_APC_PARAMETER` / code 1045. No query executed. |
 
 ## SC-gated skips
 
@@ -60,16 +60,23 @@ session ID, statement ID, cluster ID, or workspace ID is recorded.
 | AC8 inline-only paging | [SC-258787](https://databricks.atlassian.net/browse/SC-258787) | Honor APC cloud-download setting | Verify live |
 | AC22 DDL vehicle | [SC-258842](https://databricks.atlassian.net/browse/SC-258842) | APC DDL result manifest has no schema | Verify live |
 
-## Finding: APC SEA connection ID construction
+## Finding: APC SEA connection lifecycle
 
 | Route | Operation | Outcome |
 | --- | --- | --- |
 | APC SEA | Open, then `SELECT 1` | Pass |
-| APC SEA | `Connection.getConnectionId()` | Fail: `NullPointerException` in `SessionId.create` |
+| APC SEA | `Connection.getConnectionId()` | Pass: required four-part compound ID shape |
+| APC SEA | `Driver.closeConnection()` with that ID | Pass |
 | APC Thrift | Same operations | Pass |
 
-The SEA session ID is present, but `SessionId.create` treats every non-warehouse compute resource
-as Thrift and dereferences `sessionHandle`. An APC SEA session has no Thrift session handle.
+The compound ID now carries the APC compute target through the complete close-by-ID lifecycle.
+
+## Finding: APC metadata disposition regression
+
+The latest cumulative stack still selects `INLINE` for APC metadata while selecting
+`INLINE_OR_EXTERNAL_LINKS` only for APC non-metadata queries with cloud fetch enabled. The live
+server rejects all tested metadata operations before decoding with: `disposition must be
+INLINE_OR_EXTERNAL_LINKS for all-purpose clusters`.
 
 ## Finding: APC session diagnostics expose workspace ID
 
@@ -114,9 +121,9 @@ The rejection is local and prevents execution, but it does not meet the APC-spec
 
 | Probe | APC Thrift | APC SEA | Verdict |
 | --- | --- | --- | --- |
-| Routing and `SELECT 1` | Pass | Pass | Parity for query execution; SEA connection-ID construction fails separately |
+| Routing and `SELECT 1` | Pass | Pass | Parity for query execution and close-by-ID lifecycle |
 | Query execution and paging | 100k rows pass, direct results on/off | 100k rows pass, direct results on/off | Ordered row count and checksum match |
 | Types and values | Pass | Pass | Full parity for the ten-type live probe |
 | Parameters and batches | Scalar pass | Scalar and native batch pass | Complex rejection occurs locally but returns the wrong error contract |
-| Metadata | 51/1/1/8 rows for catalogs/schemas/tables/columns | Same row counts; DBR 19 returned Arrow attachments and DBR 18 returned `columnar_data` | JDBC-visible parity and both live response layouts passed |
+| Metadata | Prior 51/1/1/8 rows for catalogs/schemas/tables/columns | Latest retest rejected before rows due to APC `INLINE` disposition | Not at parity on the latest stack |
 | Timeout and lifecycle | Timeout exception pass (`OPERATION_TIMEOUT_ERROR`) | Timeout exception pass (`STATEMENT_EXECUTION_TIMEOUT`) | Exception class parity; SQL state differs |
