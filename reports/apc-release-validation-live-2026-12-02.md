@@ -44,7 +44,7 @@ ID is recorded.
 | AC19 | **PASS** | `UseThriftClient=0` deferred APC routing to the server flag: staging flag-OFF selected Thrift and dogfood flag-ON selected SEA. `UseThriftClient=1` selected Thrift; all probes passed `SELECT 1`. |
 | AC20 | **PASS** | Warehouse routing followed only `enableSqlExecForJdbc`: staging evaluated APC=false/warehouse=true and selected `SEA_WAREHOUSE`; dogfood evaluated APC=true/warehouse=false and selected Thrift. Both passed `SELECT 1`. The dogfood connection required the warehouse-advertised host and a token minted for that host; the shared SPOG token had the wrong audience. |
 | AC21 | **PASS** | `TreatMetadataCatalogNameAsPattern=1` selected Thrift on both flag-OFF staging and flag-ON dogfood, while dogfood without that option selected SEA. All probes passed `SELECT 1`. |
-| AC22 | **PASS** (statement batch) | The first statement committed, the intentionally invalid second statement failed, and the third did not execute. The SC-258842 DDL vehicle remains separately gated. |
+| AC22 | **PASS** | The first statement committed, the intentionally invalid second statement failed, and the third did not execute. The DDL vehicle also passed over APC SEA and Thrift; SC-258842 is closed. |
 | AC23 | **BLOCKED** | A CreateSession response without `negotiated_protocol_version` cannot be injected from this client. |
 | AC24 | **PASS** | With heartbeat enabled at a 10-second interval, a completed APC result remained open for 35 seconds and emitted zero statement GET/status requests. |
 | AC25 | **PASS** | Latest-stack retest produced the required round-trippable compound session ID and `Driver.closeConnection` successfully closed through the APC backend-compute target. |
@@ -53,13 +53,13 @@ ID is recorded.
 | AC28 | **PASS** | Live SAFE config is default OFF with a dogfood override ON. Driver evaluation selected Thrift by default on staging and SEA APC by default on dogfood. |
 | AC29 | **FAIL** | Retest unchanged: scalar/native-batch behavior passed, but an ARRAY supplied through `setObject` produced generic `DatabricksSQLFeatureNotSupportedException` / `UNSUPPORTED_OPERATION` / vendor code 0 instead of `UNSUPPORTED_APC_PARAMETER` / code 1045. No query executed. |
 
-## SC-gated skips
+## SC follow-up
 
 | AC | Ticket | Summary | Status |
 | --- | --- | --- | --- |
-| AC5, AC16 | [SC-256188](https://databricks.atlassian.net/browse/SC-256188) | Reyder metadata formats | Arrow attachments verified on DBR 19; `columnar_data` verified on DBR 18 |
+| AC5, AC16 | [SC-256188](https://databricks.atlassian.net/browse/SC-256188) | Reyder metadata formats | Done; Arrow attachments verified on DBR 19 and `columnar_data` verified on DBR 18 |
 | AC8 inline-only paging | [SC-258787](https://databricks.atlassian.net/browse/SC-258787) | Honor APC cloud-download setting | Verify live |
-| AC22 DDL vehicle | [SC-258842](https://databricks.atlassian.net/browse/SC-258842) | APC DDL result manifest has no schema | Verify live |
+| AC22 DDL vehicle | [SC-258842](https://databricks.atlassian.net/browse/SC-258842) | APC DDL result manifest has no schema | Done; APC SEA and Thrift DDL retests passed |
 
 ## Finding: APC SEA connection lifecycle
 

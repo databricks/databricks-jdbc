@@ -229,6 +229,13 @@
       "third_executed": false,
       "outcome": "PASS"
     },
+    "ddl_without_schema": {
+      "statement": "CREATE_OR_REPLACE_TEMPORARY_VIEW",
+      "sea_outcome": "PASS",
+      "thrift_outcome": "PASS",
+      "ticket": "SC-258842",
+      "ticket_status": "DONE"
+    },
     "complex_parameter_sea": {
       "exception": "DatabricksSQLFeatureNotSupportedException",
       "sql_state": "UNSUPPORTED_OPERATION",
