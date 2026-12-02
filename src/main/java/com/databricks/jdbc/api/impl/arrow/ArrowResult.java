@@ -82,7 +82,9 @@ public class ArrowResult implements IExecutionResult {
         if (hasExternalLinks(resultData)
             && resultData.getArrowBatches() != null
             && !resultData.getArrowBatches().isEmpty()) {
-          // Inline batches would be silently dropped by the remote provider.
+          // Inline batches would be silently dropped by the remote provider. This is a malformed
+          // inline ARROW_BATCH payload, so it shares INLINE_CHUNK_PARSING_ERROR with the other
+          // ArrowBatchPageDecoder payload-shape rejections.
           throw new DatabricksParsingException(
               "ARROW_BATCH result contains both arrow_batches and external_links",
               null,
