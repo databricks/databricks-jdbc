@@ -119,7 +119,7 @@ public final class JavaTimeConverter {
 
   /**
    * Converts a DATE or TIMESTAMP value, or ISO date or timestamp text in a string column, to the
-   * requested {@code java.time} type.
+   * requested {@code java.time} type, and a TIME value to {@code LocalTime}.
    *
    * <p>String columns (as JDBC 4.2 allows) follow the rules of the type the text reads as: a date
    * alone as DATE, a date and time as TIMESTAMP_NTZ, and a date and time with an offset as
@@ -150,8 +150,8 @@ public final class JavaTimeConverter {
     if (!isSupportedColumnType(columnSqlType)) {
       throw unsupported(
           String.format(
-              "Cannot convert a %s column to %s; only DATE, TIMESTAMP and string columns are"
-                  + " supported",
+              "Cannot convert a %s column to %s; only DATE, TIME (LocalTime only), TIMESTAMP and"
+                  + " string columns are supported",
               describeColumn(columnSqlType, columnTypeName), type.getName()));
     }
     if (columnSqlType == Types.TIMESTAMP
@@ -189,7 +189,7 @@ public final class JavaTimeConverter {
    * Returns true if values of the column type can be converted to {@code java.time} types.
    *
    * @param columnSqlType the column type, as defined in {@link Types}
-   * @return true for DATE, TIMESTAMP and string columns
+   * @return true for DATE, TIME (LocalTime only), TIMESTAMP and string columns
    */
   public static boolean isSupportedColumnType(int columnSqlType) {
     return columnSqlType == Types.DATE
@@ -208,8 +208,8 @@ public final class JavaTimeConverter {
   }
 
   /**
-   * Converts a DATE, TIMESTAMP or TIMESTAMP_NTZ value nested in an ARRAY, STRUCT or MAP to the
-   * requested {@code java.time} type.
+   * Converts a DATE, TIMESTAMP, TIMESTAMP_NTZ or TIME (LocalTime only) value nested in an ARRAY,
+   * STRUCT or MAP to the requested {@code java.time} type.
    *
    * @param type the requested class, one of the types accepted by {@link #isJavaTimeType}
    * @param typeName the nested value's type name, e.g. {@code DATE}
@@ -224,7 +224,7 @@ public final class JavaTimeConverter {
   }
 
   /**
-   * Returns true if {@code typeName} is DATE, TIMESTAMP or TIMESTAMP_NTZ.
+   * Returns true if {@code typeName} is DATE, TIMESTAMP, TIMESTAMP_NTZ or TIME.
    *
    * @param typeName a Databricks type name, may be null
    * @return true for the temporal types handled by this converter

@@ -1,9 +1,13 @@
 package com.databricks.jdbc.api.impl.converters;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mockStatic;
 
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Timestamp;
@@ -13,12 +17,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 
 public class JavaTimeConverterTest {
 
@@ -417,6 +424,29 @@ public class JavaTimeConverterTest {
                 JavaTimeConverter.convert(
                     Instant.class, Types.TIMESTAMP, "TIMESTAMP", "secret-value"));
     assertFalse(unparseable.getMessage().contains("secret-value"), unparseable.getMessage());
+  }
+
+  @Test
+  public void testConvert_UnsupportedColumnTypeListsSupportedColumns() {
+    List<String> emittedNames = new ArrayList<>();
+    try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class)) {
+      telemetry
+          .when(() -> TelemetryHelper.exportFailureLog(any(), anyString(), anyString(), any()))
+          .thenAnswer(
+              invocation -> {
+                emittedNames.add(invocation.getArgument(1, String.class));
+                return null;
+              });
+      DatabricksSQLException exception =
+          assertUnsupported(
+              () -> JavaTimeConverter.convert(Instant.class, Types.BIGINT, "BIGINT", 1L));
+      assertEquals(
+          "Cannot convert a BIGINT column to java.time.Instant; only DATE, TIME (LocalTime only),"
+              + " TIMESTAMP and string columns are supported",
+          exception.getMessage());
+      assertEquals(List.of("UNSUPPORTED_OPERATION"), emittedNames);
+      assertEquals(1005, DatabricksDriverErrorCode.valueOf(emittedNames.get(0)).getCode());
+    }
   }
 
   @Test
