@@ -691,12 +691,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     if (resultSetType == ResultSetType.UNASSIGNED) {
       checkIfClosed();
-      Object object = getObjectInternal(columnIndex);
+      Object object = getObjectForConversion(columnIndex);
       if (object == null) {
         return null;
-      }
-      if (resultSetMetaData.getColumnType(columnIndex) == Types.TIME) {
-        object = executionResult.getTemporalObject(columnIndex - 1);
       }
       return resultSetMetaData.getColumnConverter(columnIndex).toString(object);
     }
@@ -1020,7 +1017,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   @Override
   public Reader getCharacterStream(int columnIndex) throws SQLException {
     checkIfClosed();
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return null;
     }
@@ -1652,7 +1649,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     if (javaTimeType != null) {
       return getJavaTimeObject(columnIndex, javaTimeType);
     }
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return null;
     }
@@ -2406,7 +2403,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
             && resultSetMetaData.getColumnType(columnIndex) == Types.TIME)) {
       return type.cast(getJavaTimeObject(columnIndex, type));
     }
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return null;
     }
@@ -2661,6 +2658,16 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
   }
 
+  private Object getObjectForConversion(int columnIndex) throws SQLException {
+    Object value = getObjectInternal(columnIndex);
+    if (value != null
+        && resultSetType == ResultSetType.UNASSIGNED
+        && resultSetMetaData.getColumnType(columnIndex) == Types.TIME) {
+      return getTemporalObjectInternal(columnIndex);
+    }
+    return value;
+  }
+
   @FunctionalInterface
   private interface ConverterFunction<T> {
     T apply(ObjectConverter converter, Object obj) throws SQLException;
@@ -2685,7 +2692,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       boolean exactTemporal)
       throws SQLException {
     checkIfClosed();
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return defaultValue.get();
     }

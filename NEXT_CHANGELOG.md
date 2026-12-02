@@ -8,7 +8,7 @@
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
 
 ### Updated
-- Thrift TIME numeric getters now throw instead of returning nanosecond counts. SEA TIME `getObject` returns `java.sql.Time` with `Types.TIME` metadata; use `getObject(column, LocalTime.class)` for exact fractions. `getString()` on complex values containing invalid TIME data now throws.
+- TIME columns on Thrift and SEA now report `Types.TIME` and return `java.sql.Time` from `getObject()` (use `getObject(column, LocalTime.class)` for exact fractions) instead of raw nanosecond counts on Thrift. Numeric getters on TIME, and `getString()` on complex values with invalid TIME data, now throw. ([#1831](https://github.com/databricks/databricks-jdbc/issues/1831))
 - Updated bundled lz4-java to 1.12.1 to address GHSA-48mj-8f7c-7qfm.
 - Updated bundled Commons Codec to 1.23.0 to address CVE-2026-119078.
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
