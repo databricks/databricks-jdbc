@@ -1,6 +1,5 @@
 package com.databricks.jdbc.api.impl;
 
-import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.util.LinkedHashMap;
@@ -68,45 +67,40 @@ public class MetadataParser {
     }
 
     TimeType(String metadata, Field field) {
+      this(metadata, logicalPlan(metadata), field);
+    }
+
+    TimeType(ComplexTypePlan plan, Field field) {
+      this(plan.type, plan, field);
+    }
+
+    private static ComplexTypePlan logicalPlan(String metadata) {
+      try {
+        return ComplexTypePlan.of(metadata);
+      } catch (RuntimeException exception) {
+        return ComplexTypePlan.STRING;
+      }
+    }
+
+    private TimeType(String metadata, ComplexTypePlan plan, Field field) {
       this.metadata = metadata;
-      this.time = DatabricksTypeUtil.isTimeType(metadata);
+      this.time = plan.time;
+      this.containsTime = plan.containsTime;
       this.unit =
           field != null && field.getType() instanceof ArrowType.Time
               ? ((ArrowType.Time) field.getType()).getUnit()
               : null;
-      try {
-        if (metadata != null && metadata.startsWith("ARRAY<")) {
-          children.put("element", new TimeType(parseArrayMetadata(metadata), child(field, 0)));
-        } else if (metadata != null && metadata.startsWith("MAP<")) {
-          String[] types = parseMapMetadataParts(metadata);
-          Field entries = child(field, 0);
-          children.put("key", new TimeType(types[0], child(entries, 0)));
-          children.put("value", new TimeType(types[1], child(entries, 1)));
-        } else if (metadata != null && metadata.startsWith("STRUCT<")) {
-          for (Map.Entry<String, String> entry : parseStructMetadata(metadata).entrySet()) {
-            Field childField = null;
-            if (field != null) {
-              for (Field candidate : field.getChildren()) {
-                if (candidate.getName().equals(entry.getKey())) {
-                  childField = candidate;
-                  break;
-                }
-              }
-            }
-            children.put(entry.getKey(), new TimeType(entry.getValue(), childField));
-          }
-        }
-      } catch (RuntimeException exception) {
-        children.clear();
-      }
-      this.containsTime = time || children.values().stream().anyMatch(child -> child.containsTime);
       if (!containsTime) {
         formattedMetadata = metadata;
       } else if (time) {
         formattedMetadata = "STRING";
-      } else if (metadata.startsWith("ARRAY<")) {
+      } else if (plan.element != null) {
+        children.put("element", new TimeType(plan.element, child(field, 0)));
         formattedMetadata = "ARRAY<" + children.get("element").formattedMetadata + ">";
-      } else if (metadata.startsWith("MAP<")) {
+      } else if (plan.key != null) {
+        Field entries = child(field, 0);
+        children.put("key", new TimeType(plan.key, child(entries, 0)));
+        children.put("value", new TimeType(plan.value, child(entries, 1)));
         formattedMetadata =
             "MAP<"
                 + children.get("key").formattedMetadata
@@ -115,7 +109,18 @@ public class MetadataParser {
                 + ">";
       } else {
         StringBuilder rewritten = new StringBuilder("STRUCT<");
-        for (Map.Entry<String, TimeType> entry : children.entrySet()) {
+        for (Map.Entry<String, ComplexTypePlan> entry : plan.fields.entrySet()) {
+          Field childField = null;
+          if (field != null) {
+            for (Field candidate : field.getChildren()) {
+              if (candidate.getName().equals(entry.getKey())) {
+                childField = candidate;
+                break;
+              }
+            }
+          }
+          TimeType child = new TimeType(entry.getValue(), childField);
+          children.put(entry.getKey(), child);
           if (rewritten.length() > "STRUCT<".length()) {
             rewritten.append(',');
           }
@@ -123,7 +128,7 @@ public class MetadataParser {
               .append('`')
               .append(entry.getKey().replace("`", "``"))
               .append("`:")
-              .append(entry.getValue().formattedMetadata);
+              .append(child.formattedMetadata);
         }
         formattedMetadata = rewritten.append('>').toString();
       }
@@ -136,21 +141,6 @@ public class MetadataParser {
     }
   }
 
-  static final class MapType {
-    final String keyType;
-    final String valueType;
-    final boolean timeKeys;
-    final boolean timeValues;
-
-    MapType(String metadata) {
-      String[] types = parseMapMetadataParts(metadata);
-      keyType = types[0].trim();
-      valueType = types[1].trim();
-      timeKeys = DatabricksTypeUtil.isTimeType(keyType);
-      timeValues = DatabricksTypeUtil.isTimeType(valueType);
-    }
-  }
-
   /**
    * Parses STRUCT metadata to extract field types.
    *
@@ -159,7 +149,10 @@ public class MetadataParser {
    */
   public static Map<String, String> parseStructMetadata(String metadata) {
     Map<String, String> typeMap = new LinkedHashMap<>();
-    metadata = metadata.substring("STRUCT<".length(), metadata.length() - 1);
+    metadata = metadata.substring("STRUCT<".length(), metadata.length() - 1).trim();
+    if (metadata.isEmpty()) {
+      return typeMap;
+    }
     String[] fields = splitFields(metadata);
 
     for (String field : fields) {

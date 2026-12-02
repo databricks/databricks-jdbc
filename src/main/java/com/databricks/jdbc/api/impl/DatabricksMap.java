@@ -25,6 +25,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
   private final boolean timeKeys;
   private final boolean timeValuesEnabled;
   private final Map<V, java.time.LocalTime> timeValues;
+  private final ComplexTypePlan valuePlan;
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(DatabricksMap.class);
 
   /**
@@ -37,21 +38,17 @@ public class DatabricksMap<K, V> implements Map<K, V> {
     this(map, metadata, null);
   }
 
-  DatabricksMap(Map<K, V> map, String metadata, MetadataParser.MapType mapType) {
+  DatabricksMap(Map<K, V> map, String metadata, ComplexTypePlan plan) {
     LOGGER.debug("Initializing DatabricksMap with metadata: {}", metadata);
     try {
-      if (mapType == null) {
-        String[] mapMetadata = MetadataParser.parseMapMetadataParts(metadata);
-        this.keyType = mapMetadata[0].trim();
-        this.valueType = mapMetadata[1].trim();
-        this.timeKeys = DatabricksTypeUtil.isTimeType(keyType);
-        this.timeValuesEnabled = DatabricksTypeUtil.isTimeType(valueType);
-      } else {
-        this.keyType = mapType.keyType;
-        this.valueType = mapType.valueType;
-        this.timeKeys = mapType.timeKeys;
-        this.timeValuesEnabled = mapType.timeValues;
+      if (plan == null) {
+        plan = ComplexTypePlan.of(metadata);
       }
+      this.keyType = plan.key.type;
+      this.valueType = plan.value.type;
+      this.valuePlan = plan.value;
+      this.timeKeys = plan.key.time;
+      this.timeValuesEnabled = plan.value.time;
       this.timeValues = timeValuesEnabled ? new IdentityHashMap<>() : Collections.emptyMap();
       this.map = convertMap(map);
     } catch (Exception e) {
@@ -104,7 +101,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
       if (value == null) {
         return null;
       }
-      if (valueType.startsWith(DatabricksTypeUtil.STRUCT)) {
+      if (valuePlan.struct) {
         if (value instanceof Map) {
           LOGGER.trace("Converting value as STRUCT");
           return (V) new DatabricksStruct((Map<String, Object>) value, valueType);
@@ -115,7 +112,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
               "Expected a Map for STRUCT but found: " + value.getClass().getSimpleName(),
               DatabricksDriverErrorCode.COMPLEX_DATA_TYPE_MAP_CONVERSION_ERROR);
         }
-      } else if (valueType.startsWith(DatabricksTypeUtil.ARRAY)) {
+      } else if (valuePlan.element != null) {
         if (value instanceof List) {
           LOGGER.trace("Converting value as ARRAY");
           return (V) new DatabricksArray((List<Object>) value, valueType);
@@ -126,7 +123,7 @@ public class DatabricksMap<K, V> implements Map<K, V> {
               "Expected a List for ARRAY but found: " + value.getClass().getSimpleName(),
               DatabricksDriverErrorCode.COMPLEX_DATA_TYPE_MAP_CONVERSION_ERROR);
         }
-      } else if (valueType.startsWith(DatabricksTypeUtil.MAP)) {
+      } else if (valuePlan.key != null) {
         if (value instanceof DatabricksMap) {
           return (V) value;
         } else if (value instanceof Map) {
@@ -138,6 +135,9 @@ public class DatabricksMap<K, V> implements Map<K, V> {
               DatabricksDriverErrorCode.COMPLEX_DATA_TYPE_MAP_CONVERSION_ERROR);
         }
       } else {
+        if (valuePlan.decimal) {
+          return (V) valuePlan.decimalValue(value);
+        }
         return convertSimpleValue(value, valueType);
       }
     } catch (Exception e) {

@@ -73,8 +73,12 @@ public class DatabricksArray implements Array {
   DatabricksArray(
       List<Object> elements, String metadata, List<Object> temporalElements, ZoneId timestampZone) {
     LOGGER.debug("Initializing DatabricksArray with metadata: {}", metadata);
-    String elementType = MetadataParser.parseArrayMetadata(metadata);
-    this.elements = convertElements(elements, elementType);
+    if (metadata == null) {
+      MetadataParser.parseArrayMetadata(null);
+    }
+    ComplexTypePlan elementPlan = ComplexTypePlan.of(metadata).element;
+    String elementType = elementPlan.type;
+    this.elements = convertElements(elements, elementPlan);
     this.elementType = elementType;
     this.temporalElements =
         temporalElements != null && temporalElements.size() == elements.size()
@@ -87,17 +91,18 @@ public class DatabricksArray implements Array {
    * Converts the elements based on specified element type.
    *
    * @param elements the original elements to be converted
-   * @param elementType the type of each element
+   * @param elementPlan the type of each element
    * @return an array of converted elements
    */
-  private Object[] convertElements(List<Object> elements, String elementType) {
+  private Object[] convertElements(List<Object> elements, ComplexTypePlan elementPlan) {
+    String elementType = elementPlan.type;
     LOGGER.debug("Converting elements with element type: {}", elementType);
     Object[] convertedElements = new Object[elements.size()];
 
     for (int i = 0; i < elements.size(); i++) {
       Object element = elements.get(i);
       try {
-        if (elementType.startsWith(DatabricksTypeUtil.STRUCT)) {
+        if (elementPlan.struct) {
           if (element instanceof Map) {
             convertedElements[i] = new DatabricksStruct((Map<String, Object>) element, elementType);
           } else if (element instanceof DatabricksStruct) {
@@ -109,7 +114,7 @@ public class DatabricksArray implements Array {
                 "Expected a Map for STRUCT but found: " + element.getClass().getSimpleName(),
                 DatabricksDriverErrorCode.COMPLEX_DATA_TYPE_ARRAY_CONVERSION_ERROR);
           }
-        } else if (elementType.startsWith(DatabricksTypeUtil.ARRAY)) {
+        } else if (elementPlan.element != null) {
           if (element instanceof List) {
             convertedElements[i] = new DatabricksArray((List<Object>) element, elementType);
           } else if (element instanceof DatabricksArray) {
@@ -121,7 +126,7 @@ public class DatabricksArray implements Array {
                 "Expected a List for ARRAY but found: " + element.getClass().getSimpleName(),
                 DatabricksDriverErrorCode.COMPLEX_DATA_TYPE_ARRAY_CONVERSION_ERROR);
           }
-        } else if (elementType.startsWith(DatabricksTypeUtil.MAP)) {
+        } else if (elementPlan.key != null) {
           if (element instanceof DatabricksMap) {
             convertedElements[i] = element;
           } else if (element instanceof Map) {
@@ -133,6 +138,8 @@ public class DatabricksArray implements Array {
                 "Expected a Map for MAP but found: " + element.getClass().getSimpleName(),
                 DatabricksDriverErrorCode.COMPLEX_DATA_TYPE_ARRAY_CONVERSION_ERROR);
           }
+        } else if (elementPlan.decimal && element != null) {
+          convertedElements[i] = elementPlan.decimalValue(element);
         } else {
           convertedElements[i] = convertValue(element, elementType);
         }
