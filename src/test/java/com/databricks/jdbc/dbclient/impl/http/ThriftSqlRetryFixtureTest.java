@@ -20,6 +20,7 @@ import com.databricks.jdbc.exception.DatabricksHttpException;
 import com.databricks.jdbc.exception.DatabricksRetryHandlerException;
 import com.databricks.jdbc.model.client.thrift.generated.TCLIService;
 import com.databricks.jdbc.model.client.thrift.generated.TCloseOperationReq;
+import com.databricks.jdbc.model.client.thrift.generated.TCloseOperationResp;
 import com.databricks.jdbc.model.client.thrift.generated.TCloseSessionReq;
 import com.databricks.jdbc.model.client.thrift.generated.TExecuteStatementReq;
 import com.databricks.jdbc.model.client.thrift.generated.TExecuteStatementResp;
@@ -426,6 +427,39 @@ class ThriftSqlRetryFixtureTest {
     assertTrue(requests >= 2 && requests <= 3, "at most 2 retries: " + requests);
     assertTrue(elapsedSeconds < 6, "about 5 s budget, took " + elapsedSeconds + " s");
     // Same error as main for a 503 that is not retried further.
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), cause.getSQLState());
+  }
+
+  @Test
+  void closeOperationWaitsOutARetryAfterThatFitsTheCleanupBudget() throws Exception {
+    realSleeps = true;
+    respondInOrder(
+        status(503).withHeader("Retry-After", "3"),
+        reply(
+            "CloseOperation",
+            new TCLIService.CloseOperation_result()
+                .setSuccess(new TCloseOperationResp(success()))));
+
+    thriftClient().CloseOperation(new TCloseOperationReq(operation()));
+
+    assertEquals(2, requestCount());
+    assertEquals(1, sleeps.size());
+    assertTrue(sleeps.get(0) >= 3_000, "no resend before Retry-After: " + sleeps);
+  }
+
+  @Test
+  void closeOperationStopsWhenRetryAfterExceedsTheCleanupBudget() {
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(429).withHeader("Retry-After", "10")));
+
+    TTransportException error =
+        assertThrows(
+            TTransportException.class,
+            () -> thriftClient().CloseOperation(new TCloseOperationReq(operation())));
+
+    assertEquals(1, requestCount(), "no early resend");
+    assertTrue(sleeps.isEmpty(), "sleeps " + sleeps);
     DatabricksHttpException cause =
         assertInstanceOf(DatabricksHttpException.class, error.getCause());
     assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), cause.getSQLState());

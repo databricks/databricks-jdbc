@@ -365,6 +365,40 @@ class SeaSqlRetryFixtureTest {
   }
 
   @Test
+  void closeStatementWaitsOutARetryAfterThatFitsTheCleanupBudget() throws Exception {
+    String statement = "/api/2.0/sql/statements/stmt";
+    respondInOrder(statement, status(429).withHeader("Retry-After", "3"), json("{}"));
+    SeaRetryingHttpClient.Sleeper recordAndSleep =
+        millis -> {
+          sleeps.add(millis);
+          Thread.sleep(millis);
+        };
+
+    client(context(""), recordAndSleep).closeStatement(StatementId.deserialize("stmt"));
+
+    assertEquals(2, requests(statement));
+    assertEquals(1, sleeps.size());
+    assertTrue(sleeps.get(0) >= 3_000, "no resend before Retry-After: " + sleeps);
+  }
+
+  @Test
+  void closeStatementStopsWhenRetryAfterExceedsTheCleanupBudget() throws Exception {
+    String statement = "/api/2.0/sql/statements/stmt";
+    server.stubFor(
+        any(urlPathEqualTo(statement)).willReturn(status(503).withHeader("Retry-After", "10")));
+    DatabricksSdkClient client = client("");
+
+    DatabricksException error =
+        assertThrows(
+            DatabricksException.class,
+            () -> client.closeStatement(StatementId.deserialize("stmt")));
+
+    assertEquals(1, requests(statement), "no early resend");
+    assertTrue(sleeps.isEmpty(), "sleeps " + sleeps);
+    assertEquals(503, assertInstanceOf(DatabricksError.class, error.getCause()).getStatusCode());
+  }
+
+  @Test
   void allPurposeClusterRequestsAreClassified() throws Exception {
     StatementId apcStatement =
         StatementId.forAllPurposeCluster(

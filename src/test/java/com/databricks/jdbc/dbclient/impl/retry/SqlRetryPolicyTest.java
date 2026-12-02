@@ -488,7 +488,7 @@ class SqlRetryPolicyTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("cleanupTypes")
   void cleanupRetriesAtMostTwiceWithinItsShortBudget(SqlRequestType type) {
-    for (String retryAfter : new String[] {null, "30"}) {
+    for (String retryAfter : new String[] {null, "1"}) {
       SqlRetryPolicy policy = policy();
       SqlRetryPolicy.Attempts attempts = policy.start(type);
       long totalWait = 0;
@@ -501,6 +501,26 @@ class SqlRetryPolicyTest {
       assertTrue(
           attempts.retries() >= 1 && attempts.retries() <= 2, type + " " + attempts.retries());
       assertTrue(totalWait <= 5_000, type + " total wait " + totalWait);
+    }
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("cleanupTypes")
+  void cleanupWaitsOutARetryAfterThatFitsItsBudget(SqlRequestType type) {
+    for (int status : new int[] {429, 503}) {
+      SqlRetryPolicy policy = policy();
+      SqlRetryPolicy.Attempts attempts = policy.start(type);
+      long delay = policy.delayAfterStatus(attempts, status, "3");
+      assertTrue(delay >= 3_000 && delay <= 3_750, type + " waits the full 3 s: " + delay);
+      advance(delay + 20);
+      // A second 3 s wait would exceed 5 s; stop instead of resending early.
+      assertEquals(STOP, policy.delayAfterStatus(attempts, status, "3"));
+
+      for (String tooLong : new String[] {"5", "10", "30"}) {
+        SqlRetryPolicy.Attempts fresh = policy.start(type);
+        assertEquals(STOP, policy.delayAfterStatus(fresh, status, tooLong), type + " " + tooLong);
+        assertEquals(0, fresh.retries());
+      }
     }
   }
 

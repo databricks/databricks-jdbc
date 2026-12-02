@@ -30,8 +30,11 @@ Every APC page fetch names its chunk index and row offset, so none moves a serve
 
 FetchResults is non-idempotent because FETCH_NEXT moves the server cursor: a retry after a lost
 response would skip a batch. Cleanup requests use the idempotent strategy, but they make at most
-2 retries, with waits (including `Retry-After`) capped at 2 s, and never retry past 5 s in
-total. Closing during an outage therefore fails within seconds, close to main's single attempt.
+2 retries within 5 s in total, so closing during an outage fails within seconds. Waits without
+`Retry-After` are capped at 2 s. A valid `Retry-After` is waited out in full when it fits the
+5 s budget; otherwise the request fails at once rather than resending early. On main, close and
+cancel waited out `Retry-After` on 429 and 503; now they give up when it exceeds the cleanup
+budget.
 
 ## Strategies
 
@@ -69,8 +72,8 @@ plus the next wait fits its budget, so a 429 after long 503 waits still has its 
 | status in `ApiRetriableHttpCodes` | `ApiRetryTimeout` (300 s) | none |
 | any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response is a 503 with a valid `Retry-After` |
 
-Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s per wait, and 5 s
-of attempts and waits in total.
+Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s per wait unless
+`Retry-After` asks for longer, and 5 s of attempts and waits in total.
 
 `RateLimitRetry=0` and `TemporarilyUnavailableRetry=0` turn off 429 and 503 retries.
 `ApiRetriableHttpCodes` makes its codes retryable for every request type.
@@ -86,8 +89,9 @@ of attempts and waits in total.
   alone, as on main. Otherwise a 900 s warehouse-start wait would end after about 5 retries.
   Other statuses count toward the cap even with `Retry-After`.
 - **Cleanup budget.** The kernel gives close and cancel the full idempotent policy. JDBC caps them
-  at 2 retries within about 5 s. Main made a single attempt, and a full budget would hold
-  `Connection.close()` or `Statement.close()` for over a minute per request during an outage.
+  at 2 retries within about 5 s, because a full budget would hold `Connection.close()` or
+  `Statement.close()` for over a minute per request during an outage. A `Retry-After` longer
+  than the budget ends the request; main waited it out, and so does the kernel, up to 60 s.
 - **Custom codes.** The kernel's override codes replace the defaults. `ApiRetriableHttpCodes`
   adds to them, as it always has.
 - **Thrift metadata SQL.** Thrift classifies by message name, so driver metadata SQL sent as
