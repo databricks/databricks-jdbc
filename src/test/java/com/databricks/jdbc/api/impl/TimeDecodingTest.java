@@ -8,21 +8,27 @@ import com.databricks.jdbc.api.impl.converters.ConverterHelper;
 import com.databricks.jdbc.api.impl.converters.JavaTimeConverter;
 import com.databricks.jdbc.api.impl.converters.TimeConverter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
-import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.core.*;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
-import com.databricks.sdk.service.sql.StatementState;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.Time;
+import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalTime;
+import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Collections;
+import java.util.Map;
+import java.util.TimeZone;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.*;
 import org.apache.arrow.vector.BigIntVector;
+import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
@@ -113,28 +119,10 @@ class TimeDecodingTest {
   @Test
   void resultSetTimeGettersPreservePrecisionAndNulls() throws Exception {
     ColumnInfo column = new ColumnInfo().setName("clock").setTypeText("TIME(6)");
-    DatabricksResultSetMetaData metadata =
-        new DatabricksResultSetMetaData(
-            new StatementId("time"),
-            new ResultManifest()
-                .setSchema(
-                    new ResultSchema()
-                        .setColumnCount(1L)
-                        .setColumns(Collections.singletonList(column))),
-            false,
-            mock(IDatabricksConnectionContext.class));
     IExecutionResult execution = mock(IExecutionResult.class, CALLS_REAL_METHODS);
     LocalTime exact = LocalTime.parse("09:15:00.123456");
     when(execution.getObject(0)).thenReturn(exact);
-    try (DatabricksResultSet result =
-        new DatabricksResultSet(
-            new StatementStatus().setState(StatementState.SUCCEEDED),
-            new StatementId("time"),
-            StatementType.QUERY,
-            null,
-            execution,
-            metadata,
-            false)) {
+    try (DatabricksResultSet result = TimeFixtures.executionResult(column, execution, false)) {
       assertEquals("09:15:00.123456", result.getString(1));
       assertEquals(result.getString(1), result.getString("clock"));
       assertEquals(exact, result.getObject(1, LocalTime.class));
@@ -321,5 +309,170 @@ class TimeDecodingTest {
             "{\"at\":\"09:15:30.5\",\"inner\":{\"at\":\"23:59:59.999999\"}}",
             "STRUCT",
             "STRUCT<at:TIME(6),inner:STRUCT<at:TIME(6)>>"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"UTC", "Asia/Tokyo", "America/Los_Angeles"})
+  void getTimeWithCalendarKeepsMilliseconds(String zone) throws Exception {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone(zone));
+      for (String clock : Arrays.asList("01:02:03.123", "00:30:00.5", "12:00:00.250")) {
+        try (DatabricksResultSet result =
+            TimeFixtures.inlineResult("TIME(6)", clock, false, false)) {
+          assertTrue(result.next());
+          Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+          long unchanged = calendar.getTimeInMillis();
+          long expected = LocalTime.parse(clock).toNanoOfDay() / 1_000_000;
+          assertEquals(expected, result.getTime(1, calendar).getTime());
+          assertEquals(expected, result.getTime("clock", calendar).getTime());
+          assertEquals(unchanged, calendar.getTimeInMillis());
+        }
+        try (DatabricksResultSet result =
+            TimeFixtures.inlineResult("TIMESTAMP", "2024-01-02 " + clock, false, false)) {
+          assertTrue(result.next());
+          assertEquals(
+              LocalTime.parse(clock).toNanoOfDay() / 1_000_000,
+              result.getTime(1, Calendar.getInstance(TimeZone.getTimeZone("UTC"))).getTime());
+        }
+      }
+    } finally {
+      TimeZone.setDefault(original);
+    }
+  }
+
+  @Test
+  void mutatedContainersRenderReplacedNonTimeValues() throws Exception {
+    ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    DatabricksArray array =
+        parser.parseJsonStringToDbArray("[\"01:02:03.123456\"]", "ARRAY<TIME(6)>");
+    ((Object[]) array.getArray())[0] = "not a time";
+    assertEquals("[\"not a time\"]", array.toString());
+    DatabricksStruct struct =
+        parser.parseJsonStringToDbStruct(
+            "{\"clock\":\"01:02:03.123456\"}", "STRUCT<clock:TIME(6)>");
+    struct.getAttributes()[0] = "not a time";
+    assertEquals("{\"clock\":\"not a time\"}", struct.toString());
+    DatabricksMap<String, Object> map =
+        parser.parseJsonStringToDbMap("{\"a\":\"01:02:03.123456\"}", "MAP<STRING,TIME(6)>");
+    map.put("a", "not a time");
+    assertEquals("{\"a\":\"not a time\"}", map.toString());
+  }
+
+  @Test
+  void nestedArrowFieldsUseTheirOwnTimeUnits() throws Exception {
+    Field key =
+        new Field("key", FieldType.nullable(new ArrowType.Time(TimeUnit.MICROSECOND, 64)), null);
+    Field at =
+        new Field("at", FieldType.nullable(new ArrowType.Time(TimeUnit.MILLISECOND, 32)), null);
+    Field element =
+        new Field("element", FieldType.nullable(new ArrowType.Time(TimeUnit.SECOND, 32)), null);
+    Field array =
+        new Field(
+            "array",
+            FieldType.nullable(ArrowType.List.INSTANCE),
+            Collections.singletonList(element));
+    Field value =
+        new Field("value", FieldType.nullable(ArrowType.Struct.INSTANCE), Arrays.asList(at, array));
+    Field entries =
+        new Field(
+            "entries", FieldType.nullable(ArrowType.Struct.INSTANCE), Arrays.asList(key, value));
+    Field map =
+        new Field(
+            "map",
+            FieldType.nullable(new ArrowType.Map(false)),
+            Collections.singletonList(entries));
+    ComplexDataTypeParser parser = new ComplexDataTypeParser(true, null, map);
+    String metadata = "MAP<TIME(6),STRUCT<at:TIME(3),array:ARRAY<TIME(0)>>>";
+    String json =
+        "[{\"key\":3723000100,\"value\":{\"at\":33300123,\"array\":[33300]}},"
+            + "{\"key\":3723000200,\"value\":{\"at\":33300123,\"array\":[33300]}}]";
+    String expected =
+        "{\"01:02:03.0001\":{\"at\":\"09:15:00.123\",\"array\":[\"09:15:00\"]},"
+            + "\"01:02:03.0002\":{\"at\":\"09:15:00.123\",\"array\":[\"09:15:00\"]}}";
+    assertEquals(expected, parser.formatComplexTypeString(json, "MAP", metadata));
+    DatabricksMap<?, ?> decoded = parser.parseJsonStringToDbMap(json, metadata);
+    assertEquals(2, decoded.size());
+    assertEquals(expected, decoded.toString());
+  }
+
+  @Test
+  void nestedArrowVectorUsesChildTimeUnit() throws Exception {
+    try (RootAllocator allocator = new RootAllocator();
+        ListVector vector = ListVector.empty("times", allocator)) {
+      TimeMicroVector child =
+          (TimeMicroVector)
+              vector
+                  .addOrGetVector(FieldType.nullable(new ArrowType.Time(TimeUnit.MICROSECOND, 64)))
+                  .getVector();
+      vector.allocateNew();
+      vector.startNewValue(0);
+      child.setSafe(0, 33300123456L);
+      vector.endValue(0, 1);
+      vector.setValueCount(1);
+      Object result =
+          ArrowToJavaObjectConverter.convert(
+              vector, 0, ColumnInfoTypeName.ARRAY, "ARRAY<TIME(6)>", new ColumnInfo());
+      assertEquals("[\"09:15:00.123456\"]", result.toString());
+    }
+  }
+
+  @Test
+  void timeMapKeysKeepDistinctFractions() throws Exception {
+    ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    String json =
+        "[{\"key\":\"01:02:03.0001\",\"value\":1},{\"key\":\"01:02:03.0002\",\"value\":2}]";
+    String expected = "{\"01:02:03.0001\":1,\"01:02:03.0002\":2}";
+    DatabricksMap<?, ?> map = parser.parseJsonStringToDbMap(json, "MAP<TIME(6),INT>");
+    assertEquals(2, map.size());
+    assertEquals(expected, map.toString());
+    assertEquals(expected, parser.formatComplexTypeString(json, "MAP", "MAP<TIME(6),INT>"));
+    for (boolean complex : new boolean[] {false, true}) {
+      ColumnInfo column =
+          new ColumnInfo()
+              .setName("clocks")
+              .setTypeName(ColumnInfoTypeName.MAP)
+              .setTypeText("MAP<TIME(6),INT>");
+      IExecutionResult execution = mock(IExecutionResult.class);
+      when(execution.getObject(0))
+          .thenReturn(
+              complex ? map : parser.formatComplexTypeString(json, "MAP", "MAP<TIME(6),INT>"));
+      try (DatabricksResultSet result = TimeFixtures.executionResult(column, execution, complex)) {
+        assertEquals(expected, result.getString(1));
+        assertEquals(expected, result.getString("clocks"));
+        if (complex) assertEquals(2, ((Map<?, ?>) result.getObject(1)).size());
+      }
+    }
+  }
+
+  @Test
+  void describeAndArrayMetadataKeepTimePrecision() throws Exception {
+    DatabricksResultSetMetaData describe =
+        new DatabricksResultSetMetaData(
+            new StatementId("time-describe"),
+            Collections.singletonList("clock"),
+            Collections.singletonList("time(6)"),
+            mock(IDatabricksConnectionContext.class));
+    assertTimeMetadata(describe, 1);
+    DatabricksArray array =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbArray("[\"09:15:00.123456\"]", "ARRAY<TIME(6)>");
+    try (ResultSet result = array.getResultSet()) {
+      assertTimeMetadata(result.getMetaData(), 2);
+    }
+  }
+
+  private static void assertTimeMetadata(ResultSetMetaData metadata, int column) throws Exception {
+    assertEquals(Types.TIME, metadata.getColumnType(column));
+    assertEquals("java.sql.Time", metadata.getColumnClassName(column));
+    assertEquals(15, metadata.getPrecision(column));
+    assertEquals(6, metadata.getScale(column));
+    assertEquals(15, metadata.getColumnDisplaySize(column));
+  }
+
+  @Test
+  void timestampConversionUsesEpochDateAndExactClock() throws Exception {
+    Timestamp expected = Timestamp.valueOf("1970-01-01 09:15:00.123456");
+    assertEquals(expected, new TimeConverter().toTimestamp(LocalTime.parse("09:15:00.123456")));
   }
 }

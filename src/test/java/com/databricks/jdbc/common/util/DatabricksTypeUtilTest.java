@@ -32,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DatabricksTypeUtilTest {
   @Test
@@ -594,5 +595,11 @@ class DatabricksTypeUtilTest {
     // Non-string / null
     assertNull(DatabricksTypeUtil.recoverStringType("INT"));
     assertNull(DatabricksTypeUtil.recoverStringType(null));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"TIME(6", "TIME()", "TIME(x)", "TIME(-1)", "TIME(99)"})
+  void malformedTimePrecisionUsesDefaultScale(String type) {
+    assertArrayEquals(new int[] {15, 6}, DatabricksTypeUtil.getTimePrecisionAndScale(type), type);
   }
 }

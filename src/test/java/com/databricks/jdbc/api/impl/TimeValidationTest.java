@@ -11,12 +11,16 @@ import com.databricks.jdbc.model.core.ColumnInfoTypeName;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.sql.Time;
+import java.time.DateTimeException;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.TimeMicroVector;
 import org.apache.arrow.vector.TimeMilliVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.complex.ListVector;
@@ -26,6 +30,8 @@ import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -90,7 +96,7 @@ class TimeValidationTest {
     List<String> names = new ArrayList<>();
     try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class);
         DatabricksResultSet result =
-            TimeRoundTwoRegressionTest.inlineResult("TIME(6)", "not-a-clock", strict, false)) {
+            TimeFixtures.inlineResult("TIME(6)", "not-a-clock", strict, false)) {
       telemetry
           .when(() -> TelemetryHelper.exportFailureLog(any(), anyString(), anyString(), any()))
           .thenAnswer(
@@ -112,7 +118,7 @@ class TimeValidationTest {
   @ValueSource(booleans = {false, true})
   void nonTimeTypedConversionKeepsInvalidState(boolean strict) throws Exception {
     try (DatabricksResultSet result =
-        TimeRoundTwoRegressionTest.inlineResult("STRING", "not-an-int", strict, false)) {
+        TimeFixtures.inlineResult("STRING", "not-an-int", strict, false)) {
       assertTrue(result.next());
       DatabricksSQLException exception =
           assertThrows(DatabricksSQLException.class, () -> result.getObject(1, Integer.class));
@@ -120,6 +126,148 @@ class TimeValidationTest {
       assertEquals(0, exception.getErrorCode());
       assertNotNull(exception.getCause());
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void localTimeGetterRejectsInvalidColumns(boolean strict) throws Exception {
+    try (DatabricksResultSet result =
+        TimeFixtures.inlineResult("TIME(6)", "01:02:03.123456", strict, false)) {
+      assertTrue(result.next());
+      for (int index : new int[] {-1, 0, 2, 99}) {
+        DatabricksSQLException exception =
+            assertThrows(
+                DatabricksSQLException.class, () -> result.getObject(index, LocalTime.class));
+        assertEquals("INVALID_STATE", exception.getSQLState());
+        assertEquals(0, exception.getErrorCode());
+      }
+      assertThrows(
+          DatabricksSQLException.class, () -> result.getObject("missing", LocalTime.class));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "86399999999,false",
+    "86399999999,true",
+    "86400000000000,false",
+    "86400000000000,true"
+  })
+  void numericJsonTimeWithoutPhysicalUnitIsInvalid(long count, boolean complex) {
+    ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    String json = "[" + count + "]";
+    DatabricksParsingException exception =
+        assertThrows(
+            DatabricksParsingException.class,
+            () -> {
+              if (complex) parser.parseJsonStringToDbArray(json, "ARRAY<TIME(6)>");
+              else parser.formatComplexTypeStringForResult(json, "ARRAY", "ARRAY<TIME(6)>");
+            });
+    assertEquals("Invalid TIME value", exception.getMessage());
+    assertResultSetError(exception);
+    assertInstanceOf(DateTimeException.class, exception.getCause());
+  }
+
+  @Test
+  void unitScalingOverflowIsInvalid() throws Exception {
+    long overflowingMicros = 18446744073709552L;
+    try (RootAllocator allocator = new RootAllocator();
+        TimeMicroVector vector = new TimeMicroVector("t", allocator)) {
+      vector.allocateNew(1);
+      vector.setSafe(0, overflowingMicros);
+      DatabricksSQLException exception =
+          assertThrows(
+              DatabricksSQLException.class,
+              () ->
+                  ArrowToJavaObjectConverter.convert(
+                      vector, 0, ColumnInfoTypeName.TIME, "TIME(6)", new ColumnInfo()));
+      assertInstanceOf(ArithmeticException.class, exception.getCause());
+      assertEquals("Invalid TIME value", exception.getMessage());
+    }
+    Field child =
+        new Field(
+            "element", FieldType.nullable(new ArrowType.Time(TimeUnit.MICROSECOND, 64)), null);
+    Field array =
+        new Field(
+            "array", FieldType.nullable(ArrowType.List.INSTANCE), Collections.singletonList(child));
+    ComplexDataTypeParser parser = new ComplexDataTypeParser(true, null, array);
+    DatabricksParsingException exception =
+        assertThrows(
+            DatabricksParsingException.class,
+            () -> parser.parseJsonStringToDbArray("[" + overflowingMicros + "]", "ARRAY<TIME(6)>"));
+    assertInstanceOf(ArithmeticException.class, exception.getCause());
+  }
+
+  @Test
+  void decodeErrorsOmitCellText() throws Exception {
+    try (RootAllocator allocator = new RootAllocator();
+        BigIntVector vector = new BigIntVector("t", allocator)) {
+      vector.allocateNew(1);
+      vector.setSafe(0, 86400000000000L);
+      DatabricksSQLException exception =
+          assertThrows(
+              DatabricksSQLException.class,
+              () ->
+                  ArrowToJavaObjectConverter.convert(
+                      vector, 0, ColumnInfoTypeName.TIME, "TIME(6)", new ColumnInfo()));
+      assertNotNull(exception.getCause());
+      assertFalse(exception.getMessage().contains("86400000000000"));
+      assertEquals(1004, exception.getErrorCode());
+    }
+    DatabricksParsingException exception =
+        assertThrows(
+            DatabricksParsingException.class,
+            () ->
+                new ComplexDataTypeParser()
+                    .parseJsonStringToDbArray("[86400000000000]", "ARRAY<TIME(6)>"));
+    assertNotNull(exception.getCause());
+    assertFalse(exception.getMessage().contains("86400000000000"));
+    DatabricksParsingException structError =
+        assertThrows(
+            DatabricksParsingException.class,
+            () ->
+                new ComplexDataTypeParser()
+                    .parseJsonStringToDbStruct(
+                        "{\"clock\":\"09:15:xx\"}", "STRUCT<clock:TIME(6)>"));
+    assertNotNull(structError.getCause());
+    assertEquals(1004, structError.getErrorCode());
+    assertFalse(structError.getMessage().contains("09:15:xx"));
+  }
+
+  @Test
+  void malformedTimeJsonKeepsJsonParsingError() {
+    assertJsonParsingError(
+        () -> new ComplexDataTypeParser().parseJsonStringToDbArray("[broken", "ARRAY<TIME(6)>"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1", "\"invalid\"", "null", "[]", "{\"value\":\"09:15:00\"}"})
+  void malformedTimeMapEntriesKeepJsonParsingError(String entry) {
+    ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    String json = "[{\"key\":\"valid\",\"value\":\"09:15:00\"}," + entry + "]";
+    String metadata = "MAP<STRING,TIME(6)>";
+    assertAll(
+        () -> assertMalformedTimeMap(() -> parser.parseJsonStringToDbMap(json, metadata)),
+        () ->
+            assertMalformedTimeMap(
+                () -> parser.parseJsonStringToDbArray("[" + json + "]", "ARRAY<" + metadata + ">")),
+        () ->
+            assertMalformedTimeMap(
+                () ->
+                    parser.parseJsonStringToDbStruct(
+                        "{\"clocks\":" + json + "}", "STRUCT<clocks:" + metadata + ">")));
+  }
+
+  private static void assertMalformedTimeMap(Executable parse) {
+    assertEquals("Failed to parse JSON map", assertJsonParsingError(parse).getMessage());
+  }
+
+  private static DatabricksParsingException assertJsonParsingError(Executable parse) {
+    DatabricksParsingException exception = assertThrows(DatabricksParsingException.class, parse);
+    assertEquals(DatabricksDriverErrorCode.JSON_PARSING_ERROR.name(), exception.getSQLState());
+    assertEquals(DatabricksDriverErrorCode.JSON_PARSING_ERROR.getCode(), exception.getErrorCode());
+    assertEquals(1032, exception.getErrorCode());
+    return exception;
   }
 
   private static void assertResultSetError(DatabricksSQLException exception) {

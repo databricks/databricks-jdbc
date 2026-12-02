@@ -1860,6 +1860,29 @@ public class DatabricksPreparedStatementTest {
         () -> preparedStatement.execute("SELECT * FROM table", new String[] {"column"}));
   }
 
+  @ParameterizedTest
+  @CsvSource({"1,0", "1,1", "0,0", "0,1"})
+  void timeParametersAreUnsupported(int thrift, int many) throws Exception {
+    Properties properties = new Properties();
+    properties.setProperty("UseThriftClient", Integer.toString(thrift));
+    properties.setProperty("supportManyParameters", Integer.toString(many));
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(VALID_URL_1, properties);
+    DatabricksConnection connection = mock(DatabricksConnection.class);
+    when(connection.getConnectionContext()).thenReturn(context);
+    try (DatabricksPreparedStatement statement =
+        new DatabricksPreparedStatement(connection, "SELECT ?")) {
+      Time time = new Time(Time.valueOf("09:15:00").getTime() + 123);
+      assertThrows(
+          SQLFeatureNotSupportedException.class, () -> statement.setObject(1, time, Types.TIME));
+      assertThrows(
+          SQLFeatureNotSupportedException.class, () -> statement.setObject(1, time, Types.TIME, 3));
+      assertThrows(SQLFeatureNotSupportedException.class, () -> statement.setNull(1, Types.TIME));
+      assertEquals(
+          DatabricksTypeUtil.NULL, DatabricksTypeUtil.getDatabricksTypeFromSQLType(Types.TIME));
+    }
+  }
+
   @Test
   public void testBatchedInsertWithManyParameters() throws Exception {
     // Test that when supportManyParameters=1, batched inserts can exceed 256 parameters
