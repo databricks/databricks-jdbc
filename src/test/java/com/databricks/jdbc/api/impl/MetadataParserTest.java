@@ -7,9 +7,17 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Unit tests for the MetadataParser utility class. */
 public class MetadataParserTest {
+
+  @ParameterizedTest
+  @ValueSource(strings = {"STRUCT<>", "STRUCT< >", "STRUCT<\t\r\n >"})
+  void testParseStructMetadata_ZeroFields(String metadata) {
+    assertTrue(MetadataParser.parseStructMetadata(metadata).isEmpty());
+  }
 
   /** Test parsing of simple STRUCT metadata with primitive field types. */
   @Test
