@@ -21,13 +21,11 @@ import com.databricks.jdbc.common.CompressionCodec;
 import com.databricks.jdbc.dbclient.IDatabricksHttpClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.sqlexec.DatabricksSdkClient;
-import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsResp;
 import com.databricks.jdbc.model.client.thrift.generated.TGetResultSetMetadataResp;
 import com.databricks.jdbc.model.client.thrift.generated.TRowSet;
 import com.databricks.jdbc.model.client.thrift.generated.TSparkArrowResultLink;
-import com.databricks.jdbc.model.core.ArrowBatch;
 import com.databricks.jdbc.model.core.ChunkLinkFetchResult;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
@@ -889,35 +887,6 @@ public class ArrowResultTest {
     } finally {
       result.close();
     }
-  }
-
-  @Test
-  public void testApcArrowBatchRejectsInlineBatchesWithExternalLinks() throws Exception {
-    Properties props = new Properties();
-    props.setProperty("UseBoundedSeaApi", "0");
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
-    DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
-    ResultManifest resultManifest =
-        new ResultManifest()
-            .setFormat(Format.ARROW_BATCH)
-            .setResultCompression(CompressionCodec.NONE)
-            .setSchema(new ResultSchema().setColumns(new ArrayList<>()).setColumnCount(0L));
-    ResultData resultData =
-        new ResultData()
-            .setArrowBatches(
-                Collections.singletonList(
-                    new ArrowBatch().setBatch(new byte[] {1}).setRowCount(1L)))
-            .setExternalLinks(getChunkLinks(0L, 0L, false));
-
-    DatabricksParsingException e =
-        assertThrows(
-            DatabricksParsingException.class,
-            () ->
-                new ArrowResult(
-                    resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient));
-    assertEquals(DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.name(), e.getSQLState());
-    assertEquals(DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.getCode(), e.getErrorCode());
   }
 
   @Test

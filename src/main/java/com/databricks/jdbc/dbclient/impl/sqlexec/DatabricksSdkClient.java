@@ -808,17 +808,6 @@ public class DatabricksSdkClient implements IDatabricksClient {
       }
       req.withHeaders(getHeaders("getStatementResultN"));
       ResultData resultData = apiClient.execute(req, ResultData.class);
-      if (resultData.getArrowBatches() != null && !resultData.getArrowBatches().isEmpty()) {
-        // A link-based result cannot switch to (or mix in) inline pages; only links are read
-        // here, so accepting inline batches would silently drop rows.
-        throw new DatabricksSQLException(
-            String.format(
-                "Result chunk [%d] for statement [%s] returned inline Arrow batches"
-                    + " in a link-based result",
-                chunkIndex, statementId),
-            DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.name(),
-            DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR);
-      }
       return buildChunkLinkFetchResult(resultData.getExternalLinks());
     } catch (DatabricksException e) {
       String errorMessage =

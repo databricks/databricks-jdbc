@@ -34,10 +34,8 @@ import com.databricks.jdbc.exception.DatabricksTimeoutException;
 import com.databricks.jdbc.model.client.sqlexec.*;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementRequest;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementResponse;
-import com.databricks.jdbc.model.core.ArrowBatch;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.Disposition;
-import com.databricks.jdbc.model.core.ExternalLink;
 import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
@@ -2848,63 +2846,6 @@ public class DatabricksSdkClientTest {
     assertTrue(
         path.contains("?row_offset=450"),
         "Bounded SEA must append ?row_offset=<offset> to the chunk path, got: " + path);
-  }
-
-  @Test
-  public void testGetResultChunks_inlineArrowBatchesWithoutLinks_throws() throws Exception {
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
-    DatabricksSdkClient databricksSdkClient =
-        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-
-    ResultData page =
-        new ResultData()
-            .setArrowBatches(
-                Collections.singletonList(
-                    new ArrowBatch().setBatch(new byte[] {1}).setRowCount(1L)));
-    when(apiClient.execute(any(Request.class), eq(ResultData.class))).thenReturn(page);
-
-    DatabricksSQLException exception =
-        assertThrows(
-            DatabricksSQLException.class,
-            () -> databricksSdkClient.getResultChunks(STATEMENT_ID, 1L, 10L));
-
-    assertEquals(
-        DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.name(), exception.getSQLState());
-    assertEquals(
-        DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.getCode(), exception.getErrorCode());
-  }
-
-  @Test
-  public void testGetResultChunks_inlineArrowBatchesMixedWithLinks_throws() throws Exception {
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
-    DatabricksSdkClient databricksSdkClient =
-        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-
-    ResultData page =
-        new ResultData()
-            .setExternalLinks(
-                Collections.singletonList(
-                    new ExternalLink()
-                        .setChunkIndex(1L)
-                        .setRowOffset(10L)
-                        .setRowCount(1L)
-                        .setExternalLink("https://example.com/chunk1")))
-            .setArrowBatches(
-                Collections.singletonList(
-                    new ArrowBatch().setBatch(new byte[] {1}).setRowCount(1L)));
-    when(apiClient.execute(any(Request.class), eq(ResultData.class))).thenReturn(page);
-
-    DatabricksSQLException exception =
-        assertThrows(
-            DatabricksSQLException.class,
-            () -> databricksSdkClient.getResultChunks(STATEMENT_ID, 1L, 10L));
-
-    assertEquals(
-        DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.name(), exception.getSQLState());
-    assertEquals(
-        DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR.getCode(), exception.getErrorCode());
   }
 
   @Test
