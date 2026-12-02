@@ -74,8 +74,7 @@ class ExecutionResultFactory {
     IExecutionResult resultHandler;
     if (data != null
         && data.getColumnarData() != null
-        && (manifest.getFormat() == Format.ARROW_STREAM
-            || manifest.getFormat() == Format.COLUMN_BASED_SET)) {
+        && manifest.getFormat() == Format.COLUMN_BASED_SET) {
       resultHandler = new ColumnarDataResult(manifest, data, statementId, session);
     } else {
       switch (manifest.getFormat()) {
