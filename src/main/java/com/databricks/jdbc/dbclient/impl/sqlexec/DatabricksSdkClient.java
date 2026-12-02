@@ -352,7 +352,14 @@ public class DatabricksSdkClient implements IDatabricksClient {
         suppliedRequest != null
             ? suppliedRequest
             : getRequest(
-                statementType, sql, computeResource, session, parameters, parentStatement, false);
+                statementType,
+                sql,
+                computeResource,
+                session,
+                parameters,
+                parentStatement,
+                metadataOperationType,
+                false);
     ExecuteStatementResponse response;
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
     boolean realtimeSession = sessionInfo != null && sessionInfo.realtimeSession();
@@ -585,7 +592,15 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setSessionId(session.getSessionId());
     StatementType statementType = StatementType.SQL;
     ExecuteStatementRequest request =
-        getRequest(statementType, sql, computeResource, session, parameters, parentStatement, true);
+        getRequest(
+            statementType,
+            sql,
+            computeResource,
+            session,
+            parameters,
+            parentStatement,
+            null,
+            true);
     ExecuteStatementResponse response;
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
     boolean realtimeSession = sessionInfo != null && sessionInfo.realtimeSession();
@@ -1006,6 +1021,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       IDatabricksSession session,
       Map<Integer, ImmutableSqlParameter> parameters,
       IDatabricksStatementInternal parentStatement,
+      MetadataOperationType metadataOperationType,
       boolean executeAsync)
       throws SQLException {
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
@@ -1018,7 +1034,9 @@ public class DatabricksSdkClient implements IDatabricksClient {
         arrowEnabled && connectionContext.isBoundedSeaApiEnabled() && !cloudFetch;
     Format format;
     Disposition disposition;
-    if (isApc && statementType == StatementType.METADATA) {
+    if (isApc
+        && metadataOperationType != null
+        && metadataOperationType.isThriftNativeSupported()) {
       format = Format.ARROW_STREAM;
       disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (isApc) {
@@ -1093,6 +1111,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
             session,
             Collections.emptyMap(),
             parentStatement,
+            null,
             false);
     List<StatementParameterSet> seaParameterSets =
         parameterSets.stream()
