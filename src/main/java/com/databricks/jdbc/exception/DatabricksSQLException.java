@@ -74,13 +74,9 @@ public class DatabricksSQLException extends SQLException {
   }
 
   public DatabricksSQLException(String reason, String sqlState, int vendorCode, Throwable cause) {
-    this(reason, sqlState, vendorCode, cause, true);
-  }
-
-  public DatabricksSQLException(
-      String reason, String sqlState, int vendorCode, Throwable cause, boolean reportTelemetry) {
     super(reason, sqlState, vendorCode, cause);
-    if (reportTelemetry) {
+    // Timeout causes already emitted their failure telemetry.
+    if (!(cause instanceof DatabricksTimeoutException)) {
       logTelemetryEvent(sqlState, reason, false);
     }
   }

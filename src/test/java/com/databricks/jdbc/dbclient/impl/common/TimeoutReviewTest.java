@@ -6,7 +6,6 @@ import static org.mockito.Mockito.*;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThreadContextHolder;
-import com.databricks.jdbc.common.util.DriverUtil;
 import com.databricks.jdbc.exception.DatabricksTimeoutException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
@@ -232,18 +231,6 @@ class TimeoutReviewTest {
                   any(), eq("STATEMENT_EXECUTION_TIMEOUT"), anyString(), any()),
           times(1));
       telemetry.verifyNoMoreInteractions();
-    }
-  }
-
-  @Test
-  void fakeServiceCancellationRunsSynchronously() throws Exception {
-    Thread caller = Thread.currentThread();
-    AtomicReference<Thread> cancellationThread = new AtomicReference<>();
-    try (MockedStatic<DriverUtil> fake = mockStatic(DriverUtil.class)) {
-      fake.when(DriverUtil::isRunningAgainstFake).thenReturn(true);
-      TimeoutHandler handler = expired(null, () -> cancellationThread.set(Thread.currentThread()));
-      assertThrows(DatabricksTimeoutException.class, handler::checkTimeout);
-      assertSame(caller, cancellationThread.get());
     }
   }
 

@@ -27,6 +27,7 @@ public final class PollingDeadline implements AutoCloseable {
             task -> {
               Thread thread = new Thread(task, "databricks-jdbc-poll-deadline");
               thread.setDaemon(true);
+              // These long-lived daemon threads must not pin application classloaders.
               thread.setContextClassLoader(null);
               return thread;
             });

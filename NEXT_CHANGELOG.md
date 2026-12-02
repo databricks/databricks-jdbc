@@ -31,8 +31,7 @@
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
-- Use monotonic elapsed time for query and metadata timeout budgets, and limit background cancellation to eight workers with caller-thread fallback when saturated.
-- `Statement.setQueryTimeout` and `MetadataOperationTimeout` now bound held status polls to the timeout plus a five-second in-flight grace (previously up to `socketTimeout`), without whole-second rounding. Cancellation is awaited for up to two seconds before reporting the timeout; slower cleanup continues in the background within a 30-second budget, with inline fallback if worker submission fails.
+- `Statement.setQueryTimeout` and `MetadataOperationTimeout` now bound held status polls to the configured timeout plus a five-second in-flight grace (previously up to `socketTimeout`); integer timeouts may fire up to about one second earlier because whole-second rounding is removed. Timeout reporting normally waits up to two seconds for cancellation, while caller-thread fallback can wait up to the 30-second cancellation budget.
 
 ---
 *Note: When making changes, please add your change under the appropriate section

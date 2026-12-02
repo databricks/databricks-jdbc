@@ -3,7 +3,6 @@ package com.databricks.jdbc.dbclient.impl.common;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThreadContextHolder;
-import com.databricks.jdbc.common.util.DriverUtil;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.exception.DatabricksTimeoutException;
 import com.databricks.jdbc.log.JdbcLogger;
@@ -39,6 +38,7 @@ public class TimeoutHandler {
         task -> {
           Thread thread = new Thread(task, "databricks-jdbc-timeout-cancel");
           thread.setDaemon(true);
+          // These long-lived daemon threads must not pin application classloaders.
           thread.setContextClassLoader(null);
           return thread;
         });
@@ -246,10 +246,7 @@ public class TimeoutHandler {
               }
             }
           } catch (Exception failure) {
-            LOGGER.warn(
-                "Failed to execute timeout action for {}: {}",
-                operationDescription,
-                failure.toString());
+            LOGGER.warn("Failed to execute timeout action: " + failure.getMessage());
           } finally {
             DatabricksThreadContextHolder.clearAllContext();
             DatabricksThreadContextHolder.setSessionId(previousSession);
@@ -261,11 +258,7 @@ public class TimeoutHandler {
         };
     boolean interrupted = Thread.interrupted();
     try {
-      if (DriverUtil.isRunningAgainstFake()) {
-        cancel.run();
-      } else {
-        awaitCancellation(cancel, cancellationExecutor);
-      }
+      awaitCancellation(cancel, cancellationExecutor);
     } finally {
       if (interrupted) {
         Thread.currentThread().interrupt();
@@ -296,10 +289,7 @@ public class TimeoutHandler {
         } catch (TimeoutException stillRunning) {
           return;
         } catch (ExecutionException failure) {
-          LOGGER.warn(
-              "Failed to execute timeout action for {}: {}",
-              operationDescription,
-              failure.getCause().toString());
+          LOGGER.warn("Failed to execute timeout action: " + failure.getCause().getMessage());
           return;
         }
       }
@@ -347,10 +337,7 @@ public class TimeoutHandler {
           try {
             client.cancelStatement(statementId);
           } catch (Exception e) {
-            LOGGER.warn(
-                "Cancel statement on timeout failed for {}: {}",
-                StatementId.loggableStatementId(statementId),
-                e.getMessage());
+            LOGGER.warn("Cancel statement on timeout failed: " + e.getMessage());
           }
         },
         internalErrorCode,

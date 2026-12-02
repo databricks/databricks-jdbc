@@ -133,11 +133,7 @@ final class DatabricksThriftAccessor {
       if (e instanceof SQLException) {
         SQLException sqlException = (SQLException) e;
         throw new DatabricksSQLException(
-            errorMessage,
-            sqlException.getSQLState(),
-            sqlException.getErrorCode(),
-            sqlException,
-            reportTelemetry);
+            errorMessage, sqlException.getSQLState(), sqlException.getErrorCode(), sqlException);
       } else {
         throw new DatabricksSQLException(errorMessage, e, DatabricksDriverErrorCode.INVALID_STATE);
       }
@@ -803,10 +799,7 @@ final class DatabricksThriftAccessor {
                   cancelOperation(new TCancelOperationReq().setOperationHandle(operationHandle));
                 }
               } catch (Exception e) {
-                LOGGER.warn(
-                    "Failed to cancel metadata operation {} on timeout: {}",
-                    statementId,
-                    e.getMessage());
+                LOGGER.warn("Failed to cancel metadata operation on timeout: {}", e.getMessage());
               }
             },
             DatabricksDriverErrorCode.OPERATION_TIMEOUT_ERROR,
@@ -1039,8 +1032,7 @@ final class DatabricksThriftAccessor {
             LOGGER.debug("Canceling operation due to timeout: {}", statementId);
             cancelOperation(new TCancelOperationReq().setOperationHandle(operationHandle));
           } catch (Exception e) {
-            LOGGER.warn(
-                "Failed to cancel operation {} on timeout: {}", statementId, e.getMessage());
+            LOGGER.warn("Failed to cancel operation on timeout: {}", e.getMessage());
           }
         },
         internalErrorCode,
