@@ -189,10 +189,13 @@ public class DatabricksResultSetTest {
     assertTrue(resultSet.next());
     assertFalse(resultSet.isAfterLast());
     assertTrue(resultSet.isLast());
+    assertEquals(1, resultSet.getRow());
     assertTrue(resultSet.hasUpdateCount());
     assertSame(chunkProvider, resultSet.getChunkProvider().orElseThrow());
     assertFalse(resultSet.next());
     assertTrue(resultSet.isAfterLast());
+    assertFalse(resultSet.isLast());
+    assertEquals(0, resultSet.getRow());
   }
 
   @Test
