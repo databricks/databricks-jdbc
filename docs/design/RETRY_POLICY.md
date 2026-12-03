@@ -32,10 +32,10 @@ Every APC page fetch names its chunk index and row offset, so none moves a serve
 FetchResults is non-idempotent because FETCH_NEXT moves the server cursor: a retry after a lost
 response would skip a batch. Cleanup requests use the idempotent strategy, but they make at most
 2 retries within 5 s in total, so closing during an outage fails within seconds. Waits without
-`Retry-After` are capped at 2 s. A valid `Retry-After` is waited out in full when it fits the
-5 s budget; otherwise the request fails at once rather than resending early. On main, close and
-cancel waited out `Retry-After` on 429 and 503; now they give up when it exceeds the cleanup
-budget.
+`Retry-After` are capped at 2 s before jitter. A valid `Retry-After` is waited out in full when
+it fits the 5 s budget; otherwise the request fails at once rather than resending early. On main,
+close and cancel waited out `Retry-After` on 429 and 503; now they give up when it exceeds the
+cleanup budget.
 
 ## Strategies
 
@@ -75,18 +75,19 @@ waits still has its full 120 s:
 | status in `ApiRetriableHttpCodes` | `ApiRetryTimeout` (300 s) | none |
 | any other retryable status or network error | `TemporarilyUnavailableRetryTimeout` (900 s) | 5, unless the response is a 503 with a valid `Retry-After` |
 
-Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s per wait unless
-`Retry-After` asks for longer, and 5 s of attempts and waits in total.
+Cleanup requests are also bounded by their class limits: 2 retries in all, 2 s per wait before
+jitter unless `Retry-After` asks for longer, and 5 s of attempts and waits in total.
 
 `RateLimitRetry=0` and `TemporarilyUnavailableRetry=0` turn off 429 and 503 retries.
 `ApiRetriableHttpCodes` makes its codes retryable for every request type.
 
-Each client builds its policy once. The connection URL is validated when it is parsed: a
-malformed timeout, or an `ApiRetriableHttpCodes` code too large for an integer, fails the
-connection with `INPUT_VALIDATION_ERROR` naming the parameter. Non-numeric `ApiRetriableHttpCodes`
-entries are still ignored, as on main, but now log a warning. As in #1847, timeouts of disabled
-retries (`RateLimitRetryTimeout` with `RateLimitRetry=0`, `ApiRetryTimeout` without
-`ApiRetriableHttpCodes`) are not read.
+The Thrift retry handler builds its policy in its constructor. `DatabricksSdkClient` builds the SEA
+`ApiClient` with a policy in its constructor and again in `resetAccessToken`. The connection URL is
+validated when it is parsed: a malformed timeout, or an `ApiRetriableHttpCodes` code too large for
+an integer, fails the connection with `INPUT_VALIDATION_ERROR` naming the parameter. Non-numeric
+`ApiRetriableHttpCodes` entries are still ignored, as on main, but now log a warning. As in #1847,
+timeouts of disabled retries (`RateLimitRetryTimeout` with `RateLimitRetry=0`, `ApiRetryTimeout`
+without `ApiRetriableHttpCodes`) are not read.
 
 ## Differences from the kernel
 
@@ -138,12 +139,11 @@ Apache client and `DatabricksHttpRetryHandler`. These include CloudFetch presign
 OAuth, token federation and Azure MSI token requests, feature-flag fetches, and telemetry. UC
 Volume operations keep `UCVolumeHttpRetryHandler`. Untagged SDK requests keep the SDK picker.
 
-The SDK's `CommonsHttpClient` keeps Apache's default I/O retry. It immediately re-sends a GET or
-DELETE, or a request not yet sent, up to 3 times after errors such as a connection reset or an
-empty response. It never re-sends after connect, unknown-host, timeout or TLS errors. It runs
-under each SEA policy attempt, so a status poll or close that keeps hitting connection resets is
-sent up to 24 times (main: 16). It stays because SDK token, OIDC discovery and Azure MSI requests
-call the client directly, and it is their only retry.
+The SDK's `CommonsHttpClient` installs no retry handler of its own, so Apache's default I/O retry
+runs under each SEA policy attempt. With every send answered by an empty response, a status poll is
+sent up to 24 times (6 policy attempts, 4 sends each; main: 16) and a close up to 12 times (3
+policy attempts, 4 sends each; main: 16). The Apache retry stays because SDK token, OIDC discovery
+and Azure MSI requests call the client directly, and it is their only retry.
 
 ## Limitations
 

@@ -9,7 +9,6 @@ import static com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy.STOP;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.databricks.jdbc.api.impl.DatabricksConnectionContextFactory;
@@ -25,16 +24,20 @@ import java.net.PortUnreachableException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
@@ -49,9 +52,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SqlRetryPolicyTest {
+  private static final Set<Integer> CLIENT_ERROR_STATUSES =
+      Set.of(400, 401, 403, 404, 405, 409, 410, 411, 412, 413, 414, 415, 416);
+
   private final AtomicLong clock = new AtomicLong();
 
   private SqlRetryPolicy policy() {
@@ -121,25 +129,63 @@ class SqlRetryPolicyTest {
     assertEquals(nonIdemRa, policy.isRetryableStatus(FETCH_RESULTS, status, true));
   }
 
-  @Test
-  void disabledRateLimitAndUnavailableRetriesApplyToEveryRequestType() {
+  static Stream<Integer> errorStatuses() {
+    return IntStream.rangeClosed(400, 599).boxed();
+  }
+
+  @ParameterizedTest(name = "HTTP {0}")
+  @MethodSource("errorStatuses")
+  void idempotentRequestsRetryEveryErrorStatusExceptTheClientErrorSet(int status) {
+    SqlRetryPolicy policy = policy();
+    boolean retryable = !CLIENT_ERROR_STATUSES.contains(status);
+    assertEquals(retryable, policy.isRetryableStatus(OPEN_SESSION, status, false));
+    assertEquals(retryable, policy.isRetryableStatus(OPEN_SESSION, status, true));
+  }
+
+  static Stream<Arguments> nonIdempotentStatusCases() {
+    return Stream.of(EXECUTE_STATEMENT, FETCH_RESULTS)
+        .flatMap(type -> errorStatuses().map(status -> Arguments.of(type, status)));
+  }
+
+  @ParameterizedTest(name = "{0}, HTTP {1}")
+  @MethodSource("nonIdempotentStatusCases")
+  void nonIdempotentRequestsRetryOnlyRateLimitsAndServerDirectedUnavailable(
+      SqlRequestType type, int status) {
+    SqlRetryPolicy policy = policy();
+    assertEquals(status == 429, policy.isRetryableStatus(type, status, false), "" + status);
+    assertEquals(
+        status == 429 || status == 503, policy.isRetryableStatus(type, status, true), "" + status);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(SqlRequestType.class)
+  void disabledRateLimitAndUnavailableRetriesApplyToEveryRequestType(SqlRequestType type) {
     SqlRetryPolicy policy = policy(false, false, 120, 900, 300, Collections.emptySet());
-    for (SqlRequestType type : SqlRequestType.values()) {
-      assertFalse(policy.isRetryableStatus(type, 429, true), "" + type);
-      assertFalse(policy.isRetryableStatus(type, 503, true), "" + type);
-    }
-    assertTrue(policy.isRetryableStatus(OPEN_SESSION, 502, false));
+    assertFalse(policy.isRetryableStatus(type, 429, true), "" + type);
+    assertFalse(policy.isRetryableStatus(type, 503, true), "" + type);
+    assertFalse(policy.isRetryableStatus(type, 429, false), "" + type);
+    assertFalse(policy.isRetryableStatus(type, 503, false), "" + type);
   }
 
   @Test
-  void customCodesAddToTheDefaultsForEveryRequestType() {
+  void disabledRetryFlagsLeaveOtherGatewayErrorsRetryable() {
+    SqlRetryPolicy policy = policy(false, false, 120, 900, 300, Collections.emptySet());
+    assertTrue(policy.isRetryableStatus(OPEN_SESSION, 502, false));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(SqlRequestType.class)
+  void customCodesAddToTheDefaultsForEveryRequestType(SqlRequestType type) {
     SqlRetryPolicy policy = policy(true, false, 120, 900, 300, Set.of(500, 404, 503));
-    for (SqlRequestType type : SqlRequestType.values()) {
-      assertTrue(policy.isRetryableStatus(type, 500, false), "" + type);
-      assertTrue(policy.isRetryableStatus(type, 404, false), "" + type);
-      // A custom code is retried even when its flag is off, as on main.
-      assertTrue(policy.isRetryableStatus(type, 503, false), "" + type);
-    }
+    assertTrue(policy.isRetryableStatus(type, 500, false), "" + type);
+    assertTrue(policy.isRetryableStatus(type, 404, false), "" + type);
+    // A custom code is retried even when its flag is off, as on main.
+    assertTrue(policy.isRetryableStatus(type, 503, false), "" + type);
+  }
+
+  @Test
+  void customCodesDoNotChangeTheDefaultsOfOtherStatuses() {
+    SqlRetryPolicy policy = policy(true, false, 120, 900, 300, Set.of(500, 404, 503));
     assertTrue(policy.isRetryableStatus(OPEN_SESSION, 502, false), "defaults still apply");
     assertFalse(policy.isRetryableStatus(EXECUTE_STATEMENT, 502, false));
   }
@@ -216,6 +262,12 @@ class SqlRetryPolicyTest {
             false),
         Arguments.of(
             withCause(
+                new SSLHandshakeException("PKIX path building failed"),
+                new CertPathBuilderException("no valid certification path")),
+            false,
+            false),
+        Arguments.of(
+            withCause(
                 new SSLHandshakeException("revoked"), new CertPathValidatorException("revoked")),
             false,
             false),
@@ -259,37 +311,32 @@ class SqlRetryPolicyTest {
     return error;
   }
 
-  @Test
-  void exponentialBackoffDoublesFromTwiceTheMinimumWaitWithProportionalJitter() {
+  // attempt, Retry-After, minimum and maximum wait in milliseconds. Without Retry-After the wait
+  // doubles from twice the minimum wait, plus 5-25% jitter, up to the cap.
+  @ParameterizedTest(name = "attempt {0}, Retry-After \"{1}\"")
+  @CsvSource({
+    "1, , 2100, 2500",
+    "2, , 4200, 5000",
+    "3, , 8400, 10000",
+    "4, , 16800, 20000",
+    "5, , 33600, 40000",
+    "3, 5, 5250, 6250",
+    "3, 0, 1050, 1250",
+    "1, 120, 63000, 75000",
+    "1, soon, 2100, 2500",
+    "6, , 63000, 75000",
+    "10, , 63000, 75000",
+    "40, , 63000, 75000",
+    "62, , 63000, 75000",
+    "100, , 63000, 75000",
+    "2147483647, , 63000, 75000"
+  })
+  void backoffFollowsRetryAfterWithinTheWaitBoundsOrExponentialBackoffWithinTheCap(
+      int attempt, String retryAfter, long min, long max) {
     SqlRetryPolicy policy = policy();
-    for (int attempt = 1; attempt <= 5; attempt++) {
-      long base = 1000L << attempt;
-      for (int sample = 0; sample < 200; sample++) {
-        long wait = policy.backoffMillis(attempt, null);
-        assertTrue(wait >= base + base * 5 / 100 && wait <= base + base * 25 / 100, "" + wait);
-      }
-    }
-  }
-
-  @Test
-  void backoffIsCappedAtTheMaximumWait() {
-    SqlRetryPolicy policy = policy();
-    for (int attempt : new int[] {6, 10, 40, 62, 100, Integer.MAX_VALUE}) {
-      long wait = policy.backoffMillis(attempt, null);
-      assertTrue(wait >= 63_000 && wait <= 75_000, attempt + " -> " + wait);
-    }
-  }
-
-  @Test
-  void retryAfterIsHonoredAndClampedToTheWaitBounds() {
-    SqlRetryPolicy policy = policy();
-    for (int sample = 0; sample < 100; sample++) {
-      long fiveSeconds = policy.backoffMillis(3, "5");
-      assertTrue(fiveSeconds >= 5_250 && fiveSeconds <= 6_250, "" + fiveSeconds);
-      long zero = policy.backoffMillis(3, "0");
-      assertTrue(zero >= 1_050 && zero <= 1_250, "clamped up to min_wait: " + zero);
-      long large = policy.backoffMillis(1, "120");
-      assertTrue(large >= 63_000 && large <= 75_000, "clamped down to max_wait: " + large);
+    for (int sample = 0; sample < 200; sample++) {
+      long wait = policy.backoffMillis(attempt, retryAfter);
+      assertTrue(wait >= min && wait <= max, attempt + " " + retryAfter + " -> " + wait);
     }
   }
 
@@ -305,23 +352,23 @@ class SqlRetryPolicyTest {
     assertTrue(pastWait >= 1_050 && pastWait <= 1_250, "past date is clamped: " + pastWait);
   }
 
-  @Test
-  void unparseableRetryAfterFallsBackToExponentialBackoff() {
-    long wait = policy().backoffMillis(1, "soon");
-    assertTrue(wait >= 2_100 && wait <= 2_500, "" + wait);
+  static Stream<Arguments> retryAfterValues() {
+    return Stream.of(
+        Arguments.of("120", 120_000L),
+        Arguments.of(" 5 ", 5_000L),
+        Arguments.of("0", 0L),
+        Arguments.of("Wed, 21 Oct 2015 07:28:00 GMT", 0L),
+        Arguments.of("-1", null),
+        Arguments.of("", null),
+        Arguments.of(null, null),
+        Arguments.of("not-a-number", null),
+        Arguments.of("99999999999999999999", null));
   }
 
-  @Test
-  void parseRetryAfter() {
-    assertEquals(120_000L, SqlRetryPolicy.parseRetryAfterMillis("120"));
-    assertEquals(5_000L, SqlRetryPolicy.parseRetryAfterMillis(" 5 "));
-    assertEquals(0L, SqlRetryPolicy.parseRetryAfterMillis("0"));
-    assertEquals(0L, SqlRetryPolicy.parseRetryAfterMillis("Wed, 21 Oct 2015 07:28:00 GMT"));
-    assertNull(SqlRetryPolicy.parseRetryAfterMillis("-1"));
-    assertNull(SqlRetryPolicy.parseRetryAfterMillis(""));
-    assertNull(SqlRetryPolicy.parseRetryAfterMillis(null));
-    assertNull(SqlRetryPolicy.parseRetryAfterMillis("not-a-number"));
-    assertNull(SqlRetryPolicy.parseRetryAfterMillis("99999999999999999999"));
+  @ParameterizedTest(name = "Retry-After \"{0}\"")
+  @MethodSource("retryAfterValues")
+  void parseRetryAfter(String value, Long expectedMillis) {
+    assertEquals(expectedMillis, SqlRetryPolicy.parseRetryAfterMillis(value));
   }
 
   @Test
@@ -381,31 +428,55 @@ class SqlRetryPolicyTest {
   }
 
   @Test
-  void otherStatusesWithRetryAfterStayCapped() {
+  void rateLimitWithRetryAfterIsNotCappedByRetryCount() {
     SqlRetryPolicy policy = policy();
-    for (int status : new int[] {500, 502, 504}) {
-      SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
-      for (int retry = 1; retry <= 5; retry++) {
-        assertNotEquals(STOP, policy.delayAfterStatus(attempts, status, "1"), status + " " + retry);
-      }
-      assertEquals(STOP, policy.delayAfterStatus(attempts, status, "1"), "HTTP " + status);
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    for (int retry = 1; retry <= 20; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(attempts, 429, "1"), "retry " + retry);
     }
+    assertEquals(20, attempts.retries());
   }
 
   @Test
-  void onlyAParseableRetryAfterCountsAsServerDirected() {
+  void rateLimitWithoutRetryAfterStopsAtTheRetryCap() {
     SqlRetryPolicy policy = policy();
-    for (String invalid : new String[] {"", " ", "soon", "-1"}) {
-      assertEquals(
-          STOP,
-          policy.delayAfterStatus(policy.start(EXECUTE_STATEMENT), 503, invalid),
-          "'" + invalid + "'");
-      SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
-      for (int retry = 1; retry <= 5; retry++) {
-        assertNotEquals(STOP, policy.delayAfterStatus(attempts, 502, invalid));
-      }
-      assertEquals(STOP, policy.delayAfterStatus(attempts, 502, invalid), "still capped");
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    for (int retry = 1; retry <= 5; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(attempts, 429, null), "retry " + retry);
     }
+    assertEquals(STOP, policy.delayAfterStatus(attempts, 429, null));
+    assertEquals(5, attempts.retries());
+  }
+
+  @ParameterizedTest(name = "HTTP {0}")
+  @ValueSource(ints = {500, 502, 504})
+  void otherStatusesWithRetryAfterStayCapped(int status) {
+    SqlRetryPolicy policy = policy();
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    for (int retry = 1; retry <= 5; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(attempts, status, "1"), status + " " + retry);
+    }
+    assertEquals(STOP, policy.delayAfterStatus(attempts, status, "1"), "HTTP " + status);
+  }
+
+  @ParameterizedTest(name = "Retry-After \"{0}\"")
+  @ValueSource(strings = {"", " ", "soon", "-1"})
+  void unparseableRetryAfterDoesNotCountAsServerDirected(String invalid) {
+    SqlRetryPolicy policy = policy();
+    assertEquals(
+        STOP,
+        policy.delayAfterStatus(policy.start(EXECUTE_STATEMENT), 503, invalid),
+        "'" + invalid + "'");
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    for (int retry = 1; retry <= 5; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(attempts, 502, invalid));
+    }
+    assertEquals(STOP, policy.delayAfterStatus(attempts, 502, invalid), "still capped");
+  }
+
+  @Test
+  void zeroRetryAfterIsServerDirected() {
+    SqlRetryPolicy policy = policy();
     assertNotEquals(STOP, policy.delayAfterStatus(policy.start(EXECUTE_STATEMENT), 503, "0"));
   }
 
@@ -448,27 +519,82 @@ class SqlRetryPolicyTest {
     assertEquals(STOP, policy.delayAfterStatus(attempts, 429, "3"));
   }
 
+  @ParameterizedTest(name = "HTTP {0}, budget {1} s")
+  @CsvSource({
+    "502, 1, 0",
+    "502, 5, 1",
+    "502, 10, 2",
+    "503, 1, 0",
+    "503, 5, 1",
+    "503, 10, 2",
+    "504, 1, 0",
+    "504, 5, 1",
+    "504, 10, 2"
+  })
+  void temporarilyUnavailableBudgetBoundsTheRetries(int status, int seconds, int expected) {
+    assertEquals(
+        expected,
+        retriesWithin(policy(true, true, 120, seconds, 300, Set.of()), status),
+        "" + status);
+  }
+
+  @ParameterizedTest(name = "HTTP {0}")
+  @ValueSource(ints = {408, 418, 500})
+  void newlyRetriedStatusesAreBoundedByTheTemporarilyUnavailableBudget(int status) {
+    assertEquals(0, retriesWithin(policy(true, true, 120, 1, 300, Set.of()), status), "1 s budget");
+    assertEquals(1, retriesWithin(policy(true, true, 120, 5, 300, Set.of()), status), "5 s budget");
+  }
+
   @Test
-  void longerTemporarilyUnavailableBudgetAllowsMoreRetries() {
-    for (int status : new int[] {502, 503, 504}) {
-      assertEquals(0, retriesWithin(policy(true, true, 120, 1, 300, Set.of()), status), status);
-      assertEquals(1, retriesWithin(policy(true, true, 120, 5, 300, Set.of()), status), status);
-      assertEquals(2, retriesWithin(policy(true, true, 120, 10, 300, Set.of()), status), status);
+  void connectErrorsAreBoundedByTheTemporarilyUnavailableBudget() {
+    SqlRetryPolicy tight = policy(true, true, 120, 1, 300, Set.of());
+    assertEquals(
+        STOP, tight.delayAfterException(tight.start(OPEN_SESSION), new ConnectException()));
+    SqlRetryPolicy roomy = policy(true, true, 120, 5, 300, Set.of());
+    assertNotEquals(
+        STOP, roomy.delayAfterException(roomy.start(OPEN_SESSION), new ConnectException()));
+  }
+
+  // Rate-limit budget, temporarily-unavailable budget, status, expected retries
+  @ParameterizedTest(name = "rate limit {0} s, unavailable {1} s, HTTP {2}")
+  @CsvSource({"1, 900, 429, 0", "5, 900, 429, 1", "900, 1, 504, 0"})
+  void rateLimitUsesItsOwnBudget(
+      int rateLimitSeconds, int unavailableSeconds, int status, int expected) {
+    assertEquals(
+        expected,
+        retriesWithin(
+            policy(true, true, rateLimitSeconds, unavailableSeconds, 300, Set.of()), status));
+  }
+
+  @ParameterizedTest(name = "custom budget {0} s")
+  @CsvSource({"1, 0", "5, 1"})
+  void customCodesUseTheApiRetryBudget(int customSeconds, int expected) {
+    assertEquals(
+        expected, retriesWithin(policy(true, true, 900, 900, customSeconds, Set.of(500)), 500));
+  }
+
+  /** Retries made for a persistent status, advancing the clock by each wait. */
+  private int retriesWithin(SqlRetryPolicy policy, int status) {
+    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
+    long delay;
+    while ((delay = policy.delayAfterStatus(attempts, status, null)) != STOP) {
+      advance(delay);
     }
+    return attempts.retries();
   }
 
   @Test
-  void rateLimitUsesItsOwnBudget() {
-    assertEquals(0, retriesWithin(policy(true, true, 1, 900, 300, Set.of()), 429));
-    assertEquals(1, retriesWithin(policy(true, true, 5, 900, 300, Set.of()), 429));
-    // A long rate-limit budget does not extend other statuses.
-    assertEquals(0, retriesWithin(policy(true, true, 900, 1, 300, Set.of()), 504));
-  }
-
-  @Test
-  void customCodesUseTheApiRetryBudget() {
-    assertEquals(0, retriesWithin(policy(true, true, 900, 900, 1, Set.of(500)), 500));
-    assertEquals(1, retriesWithin(policy(true, true, 900, 900, 5, Set.of(500)), 500));
+  void customCodeWaitsGrowBeyondTenSeconds() {
+    SqlRetryPolicy policy = policy(true, true, 120, 900, 3600, Set.of(500));
+    SqlRetryPolicy.Attempts attempts = policy.start(EXECUTE_STATEMENT);
+    for (int retry = 1; retry <= 6; retry++) {
+      long delay = policy.delayAfterStatus(attempts, 500, null);
+      assertNotEquals(STOP, delay, "retry " + retry);
+      if (retry >= 4) {
+        assertTrue(delay > 10_000, "retry " + retry + " waits " + delay);
+      }
+      advance(delay);
+    }
   }
 
   @Test
@@ -481,47 +607,115 @@ class SqlRetryPolicyTest {
     assertEquals(0, attempts.retries());
   }
 
+  @Test
+  void temporaryDnsFailureIsRetriedOnceThenAHostOnlyFailureStops() {
+    SqlRetryPolicy policy = policy();
+    SqlRetryPolicy.Attempts attempts = policy.start(GET_OPERATION_STATUS);
+    assertNotEquals(
+        STOP,
+        policy.delayAfterException(
+            attempts, new UnknownHostException("host: Temporary failure in name resolution")));
+    assertEquals(
+        STOP,
+        policy.delayAfterException(attempts, new UnknownHostException("no-such-host.invalid")));
+    assertEquals(1, attempts.retries());
+  }
+
   static Stream<SqlRequestType> cleanupTypes() {
     return Stream.of(SqlRequestType.values()).filter(t -> t.retryClass() == RetryClass.CLEANUP);
   }
 
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("cleanupTypes")
-  void cleanupRetriesAtMostTwiceWithinItsShortBudget(SqlRequestType type) {
-    for (String retryAfter : new String[] {null, "1"}) {
-      SqlRetryPolicy policy = policy();
-      SqlRetryPolicy.Attempts attempts = policy.start(type);
-      long totalWait = 0;
-      long delay;
-      while ((delay = policy.delayAfterStatus(attempts, 503, retryAfter)) != STOP) {
-        assertTrue(delay <= 2_500, type + " wait is capped at 2 s plus jitter: " + delay);
-        totalWait += delay;
-        advance(delay + 20);
-      }
-      assertTrue(
-          attempts.retries() >= 1 && attempts.retries() <= 2, type + " " + attempts.retries());
-      assertTrue(totalWait <= 5_000, type + " total wait " + totalWait);
-    }
+  static Stream<Arguments> cleanupTypeStatusCases() {
+    return cleanupTypes()
+        .flatMap(type -> errorStatuses().map(status -> Arguments.of(type, status)));
   }
 
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("cleanupTypes")
-  void cleanupWaitsOutARetryAfterThatFitsItsBudget(SqlRequestType type) {
-    for (int status : new int[] {429, 503}) {
-      SqlRetryPolicy policy = policy();
-      SqlRetryPolicy.Attempts attempts = policy.start(type);
-      long delay = policy.delayAfterStatus(attempts, status, "3");
-      assertTrue(delay >= 3_000 && delay <= 3_750, type + " waits the full 3 s: " + delay);
-      advance(delay + 20);
-      // A second 3 s wait would exceed 5 s; stop instead of resending early.
-      assertEquals(STOP, policy.delayAfterStatus(attempts, status, "3"));
+  @ParameterizedTest(name = "{0}, HTTP {1}")
+  @MethodSource("cleanupTypeStatusCases")
+  void cleanupTypesRetryTheSameStatusesAsIdempotentRequests(SqlRequestType type, int status) {
+    SqlRetryPolicy policy = policy();
+    assertEquals(
+        policy.isRetryableStatus(OPEN_SESSION, status, false),
+        policy.isRetryableStatus(type, status, false));
+    assertEquals(
+        policy.isRetryableStatus(OPEN_SESSION, status, true),
+        policy.isRetryableStatus(type, status, true));
+  }
 
-      for (String tooLong : new String[] {"5", "10", "30"}) {
-        SqlRetryPolicy.Attempts fresh = policy.start(type);
-        assertEquals(STOP, policy.delayAfterStatus(fresh, status, tooLong), type + " " + tooLong);
-        assertEquals(0, fresh.retries());
-      }
+  static Stream<Arguments> cleanupNetworkErrors() throws Exception {
+    List<Arguments> errors = networkErrors().collect(Collectors.toList());
+    return cleanupTypes()
+        .flatMap(
+            type ->
+                errors.stream()
+                    .map(
+                        args -> {
+                          Object[] values = args.get();
+                          return Arguments.of(type, values[0], values[1]);
+                        }));
+  }
+
+  @ParameterizedTest(name = "{0}: {1}")
+  @MethodSource("cleanupNetworkErrors")
+  void cleanupTypesRetryTheSameNetworkErrorsAsIdempotentRequests(
+      SqlRequestType type, IOException error, boolean idempotent) {
+    assertEquals(idempotent, policy().isRetryableException(type, error));
+  }
+
+  static Stream<Arguments> cleanupRetryAfterCases() {
+    return cleanupTypes()
+        .flatMap(type -> Stream.of(Arguments.of(type, (String) null), Arguments.of(type, "1")));
+  }
+
+  @ParameterizedTest(name = "{0}, Retry-After \"{1}\"")
+  @MethodSource("cleanupRetryAfterCases")
+  void cleanupRetriesAtMostTwiceWithinItsShortBudget(SqlRequestType type, String retryAfter) {
+    SqlRetryPolicy policy = policy();
+    SqlRetryPolicy.Attempts attempts = policy.start(type);
+    long totalWait = 0;
+    long delay;
+    while ((delay = policy.delayAfterStatus(attempts, 503, retryAfter)) != STOP) {
+      assertTrue(delay <= 2_500, type + " wait is capped at 2 s plus jitter: " + delay);
+      totalWait += delay;
+      advance(delay + 20);
     }
+    assertTrue(attempts.retries() >= 1 && attempts.retries() <= 2, type + " " + attempts.retries());
+    assertTrue(totalWait <= 5_000, type + " total wait " + totalWait);
+  }
+
+  static Stream<Arguments> cleanupStatusCases() {
+    return cleanupTypes()
+        .flatMap(type -> Stream.of(429, 503).map(status -> Arguments.of(type, status)));
+  }
+
+  @ParameterizedTest(name = "{0}, HTTP {1}")
+  @MethodSource("cleanupStatusCases")
+  void cleanupWaitsOutARetryAfterThatFitsItsBudget(SqlRequestType type, int status) {
+    SqlRetryPolicy policy = policy();
+    SqlRetryPolicy.Attempts attempts = policy.start(type);
+    long delay = policy.delayAfterStatus(attempts, status, "3");
+    assertTrue(delay >= 3_000 && delay <= 3_750, type + " waits the full 3 s: " + delay);
+    advance(delay + 20);
+    // A second 3 s wait would exceed 5 s; stop instead of resending early.
+    assertEquals(STOP, policy.delayAfterStatus(attempts, status, "3"));
+  }
+
+  static Stream<Arguments> cleanupTooLongRetryAfterCases() {
+    return cleanupStatusCases()
+        .flatMap(
+            args ->
+                Stream.of("5", "10", "30")
+                    .map(tooLong -> Arguments.of(args.get()[0], args.get()[1], tooLong)));
+  }
+
+  @ParameterizedTest(name = "{0}, HTTP {1}, Retry-After {2}")
+  @MethodSource("cleanupTooLongRetryAfterCases")
+  void cleanupStopsWithoutResendingWhenRetryAfterExceedsItsBudget(
+      SqlRequestType type, int status, String tooLong) {
+    SqlRetryPolicy policy = policy();
+    SqlRetryPolicy.Attempts fresh = policy.start(type);
+    assertEquals(STOP, policy.delayAfterStatus(fresh, status, tooLong), type + " " + tooLong);
+    assertEquals(0, fresh.retries());
   }
 
   @Test
@@ -545,28 +739,18 @@ class SqlRetryPolicyTest {
     assertEquals(STOP, policy.delayAfterStatus(attempts, 503, null));
   }
 
-  @Test
-  void statusPollsKeepTheFullPolicy() {
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(
+      value = SqlRequestType.class,
+      names = {"GET_OPERATION_STATUS", "GET_STATEMENT_STATUS"})
+  void statusPollsKeepTheFullPolicy(SqlRequestType type) {
     SqlRetryPolicy policy = policy();
-    for (SqlRequestType type :
-        new SqlRequestType[] {GET_OPERATION_STATUS, SqlRequestType.GET_STATEMENT_STATUS}) {
-      SqlRetryPolicy.Attempts attempts = policy.start(type);
-      for (int retry = 1; retry <= 5; retry++) {
-        assertNotEquals(STOP, policy.delayAfterStatus(attempts, 503, null), type + " " + retry);
-      }
-      assertEquals(STOP, policy.delayAfterStatus(attempts, 503, null));
-      assertEquals(5, attempts.retries());
+    SqlRetryPolicy.Attempts attempts = policy.start(type);
+    for (int retry = 1; retry <= 5; retry++) {
+      assertNotEquals(STOP, policy.delayAfterStatus(attempts, 503, null), type + " " + retry);
     }
-  }
-
-  /** Retries made for a persistent status, advancing the clock by each wait. */
-  private int retriesWithin(SqlRetryPolicy policy, int status) {
-    SqlRetryPolicy.Attempts attempts = policy.start(OPEN_SESSION);
-    long delay;
-    while ((delay = policy.delayAfterStatus(attempts, status, null)) != STOP) {
-      advance(delay);
-    }
-    return attempts.retries();
+    assertEquals(STOP, policy.delayAfterStatus(attempts, 503, null));
+    assertEquals(5, attempts.retries());
   }
 
   @Test
@@ -591,5 +775,17 @@ class SqlRetryPolicyTest {
     assertTrue(defaults.isRetryableStatus(OPEN_SESSION, 429, false));
     assertFalse(defaults.isRetryableStatus(EXECUTE_STATEMENT, 500, false));
     assertNotEquals(STOP, defaults.delayAfterStatus(defaults.start(OPEN_SESSION), 502, null));
+  }
+
+  @Test
+  void temporarilyUnavailableRetryFlagFromTheUrlTurnsOff503Only() throws Exception {
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContextFactory.create(
+            WAREHOUSE_JDBC_URL + ";TemporarilyUnavailableRetry=0", new Properties());
+    SqlRetryPolicy policy = SqlRetryPolicy.from(context);
+    assertFalse(policy.isRetryableStatus(OPEN_SESSION, 503, true), "503 with Retry-After");
+    assertFalse(policy.isRetryableStatus(EXECUTE_STATEMENT, 503, true), "non-idempotent 503");
+    assertTrue(policy.isRetryableStatus(OPEN_SESSION, 429, false), "429 keeps its flag");
+    assertTrue(policy.isRetryableStatus(OPEN_SESSION, 502, false), "502 keeps its flag");
   }
 }

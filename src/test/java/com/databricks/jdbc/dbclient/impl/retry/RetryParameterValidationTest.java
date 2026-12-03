@@ -10,11 +10,13 @@ import com.databricks.jdbc.api.impl.DatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.dbclient.impl.http.DatabricksHttpRetryHandler;
 import com.databricks.jdbc.dbclient.impl.sqlexec.DatabricksSdkClient;
+import com.databricks.jdbc.log.LogCapture;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.logging.Level;
 import java.util.stream.Stream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -61,14 +63,28 @@ class RetryParameterValidationTest {
   @ParameterizedTest(name = "UseThriftClient={0}")
   @ValueSource(strings = {"1", "0"})
   void nonNumericCustomCodesAreStillIgnored(String useThrift) throws Exception {
-    IDatabricksConnectionContext context =
-        DatabricksConnectionContext.parse(
-            URL + "UseThriftClient=" + useThrift + ";ApiRetriableHttpCodes=502, typo",
-            new Properties());
+    try (LogCapture logs = new LogCapture()) {
+      IDatabricksConnectionContext context =
+          DatabricksConnectionContext.parse(
+              URL + "UseThriftClient=" + useThrift + ";ApiRetriableHttpCodes=502, typo",
+              new Properties());
 
-    SqlRetryPolicy policy = SqlRetryPolicy.from(context);
-    // 502 is retryable for ExecuteStatement only as a custom code.
-    assertTrue(policy.isRetryableStatus(SqlRequestType.EXECUTE_STATEMENT, 502, false));
+      SqlRetryPolicy policy = SqlRetryPolicy.from(context);
+      // 502 is retryable for ExecuteStatement only as a custom code.
+      assertTrue(policy.isRetryableStatus(SqlRequestType.EXECUTE_STATEMENT, 502, false));
+      // The ignored token is reported, so a typo in the URL is visible.
+      assertTrue(logs.getOutput().contains("ApiRetriableHttpCodes"), logs.getOutput());
+      assertTrue(logs.getOutput().contains("'typo'"), logs.getOutput());
+      // The ignored entry is logged as a warning, not at debug.
+      assertTrue(
+          logs.getRecords().stream()
+              .anyMatch(
+                  r ->
+                      r.getLevel() == Level.WARNING
+                          && r.getMessage() != null
+                          && r.getMessage().contains("typo")),
+          logs.getOutput());
+    }
   }
 
   @ParameterizedTest(name = "UseThriftClient={0}")

@@ -1021,6 +1021,45 @@ public class DatabricksThriftAccessorTest {
         .CancelOperation(new TCancelOperationReq().setOperationHandle(tOperationHandle));
   }
 
+  /** Walks the cause chain of a non-poll failure to the interrupted-wait error. */
+  private static void assertInterruptedRetryWaitCause(SQLException e) {
+    Throwable cause = e;
+    while (cause != null
+        && !(cause instanceof DatabricksHttpException
+            && DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR
+                .name()
+                .equals(((DatabricksHttpException) cause).getSQLState()))) {
+      cause = cause.getCause();
+    }
+    DatabricksHttpException interrupted =
+        assertInstanceOf(DatabricksHttpException.class, cause, "no interrupt cause in " + e);
+    assertEquals(
+        DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), interrupted.getSQLState());
+    assertEquals(1014, DatabricksDriverErrorCode.valueOf(interrupted.getSQLState()).getCode());
+  }
+
+  @Test
+  void interruptedRetryWaitOnOpenSessionRaisesTheInterruptError() throws Exception {
+    setup(true);
+    when(thriftClient.OpenSession(any(TOpenSessionReq.class))).thenThrow(interruptedRetryWait());
+
+    SQLException e =
+        assertThrows(SQLException.class, () -> accessor.getThriftResponse(new TOpenSessionReq()));
+
+    assertInterruptedRetryWaitCause(e);
+  }
+
+  @Test
+  void interruptedRetryWaitOnFetchResultsRaisesTheInterruptError() throws Exception {
+    setup(true);
+    when(thriftClient.FetchResults(any(TFetchResultsReq.class))).thenThrow(interruptedRetryWait());
+
+    SQLException e =
+        assertThrows(SQLException.class, () -> accessor.getResultSetResp(tOperationHandle));
+
+    assertInterruptedRetryWaitCause(e);
+  }
+
   @Test
   void testExecuteWithTimeout() throws TException, SQLException, DatabricksValidationException {
     // Set the async poll interval to 200 ms

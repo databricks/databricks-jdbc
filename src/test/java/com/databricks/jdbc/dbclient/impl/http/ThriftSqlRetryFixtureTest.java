@@ -1,5 +1,6 @@
 package com.databricks.jdbc.dbclient.impl.http;
 
+import static com.databricks.jdbc.TestConstants.WAREHOUSE_JDBC_URL;
 import static com.databricks.jdbc.common.DatabricksJdbcConstants.DEFAULT_HTTP_EXCEPTION_SQLSTATE;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.databricks.jdbc.api.impl.DatabricksConnectionContextFactory;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.dbclient.impl.thrift.DatabricksHttpTTransport;
 import com.databricks.jdbc.exception.DatabricksHttpException;
@@ -54,6 +56,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Properties;
+import java.util.Set;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -67,6 +71,8 @@ import org.apache.thrift.transport.TTransportException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Thrift calls through the production retry handler wiring against a local HTTP server. */
 class ThriftSqlRetryFixtureTest {
@@ -178,6 +184,19 @@ class ThriftSqlRetryFixtureTest {
     return new TStatus(TStatusCode.SUCCESS_STATUS);
   }
 
+  private static ResponseDefinitionBuilder executeStatementReply() throws Exception {
+    return reply(
+        "ExecuteStatement",
+        new TCLIService.ExecuteStatement_result().setSuccess(new TExecuteStatementResp(success())));
+  }
+
+  /** An HTTP-date Retry-After about 10 s ahead; RFC 1123 has whole seconds, so 9-10 s remain. */
+  private static String retryAfterInTenSeconds() {
+    return ZonedDateTime.now(ZoneOffset.UTC)
+        .plusSeconds(10)
+        .format(DateTimeFormatter.RFC_1123_DATE_TIME);
+  }
+
   private static THandleIdentifier handleId() {
     return new THandleIdentifier(ByteBuffer.wrap(new byte[16]), ByteBuffer.wrap(new byte[16]));
   }
@@ -235,35 +254,41 @@ class ThriftSqlRetryFixtureTest {
     assertExponentialSleeps(2);
   }
 
-  @Test
-  void openSessionRetriesGatewayAndRateLimitErrorsWithoutRetryAfter() throws Exception {
-    for (int status : new int[] {408, 429, 502, 503, 504}) {
-      server.resetAll();
-      sleeps.clear();
-      respondInOrder(status(status), openSessionReply());
+  @ParameterizedTest(name = "HTTP {0}")
+  @ValueSource(ints = {408, 429, 502, 503, 504})
+  void openSessionRetriesGatewayAndRateLimitErrorsWithoutRetryAfter(int status) throws Exception {
+    respondInOrder(status(status), openSessionReply());
 
-      thriftClient().OpenSession(new TOpenSessionReq());
+    thriftClient().OpenSession(new TOpenSessionReq());
 
-      assertEquals(2, requestCount(), "HTTP " + status);
-      assertExponentialSleeps(1);
-    }
+    assertEquals(2, requestCount(), "HTTP " + status);
+    assertExponentialSleeps(1);
   }
 
   @Test
   void openSessionHonorsAnHttpDateRetryAfter() throws Exception {
-    String retryAfter =
-        ZonedDateTime.now(ZoneOffset.UTC)
-            .plusSeconds(3)
-            .format(DateTimeFormatter.RFC_1123_DATE_TIME);
-    respondInOrder(status(503).withHeader("Retry-After", retryAfter), openSessionReply());
+    respondInOrder(
+        status(503).withHeader("Retry-After", retryAfterInTenSeconds()), openSessionReply());
 
     thriftClient().OpenSession(new TOpenSessionReq());
 
     assertEquals(2, requestCount());
     assertEquals(1, sleeps.size());
-    // Main threw NumberFormatException on an HTTP-date here; the policy clamps it like delta
-    // seconds: 3 s plus jitter.
-    assertTrue(sleeps.get(0) >= 1_000 && sleeps.get(0) <= 3_750, "sleeps " + sleeps);
+    // The fallback backoff for a first retry is 2.1-2.5 s, so a wait of 8 s or more came from
+    // the date: 9-10 s plus 5-25% jitter.
+    assertTrue(sleeps.get(0) >= 8_000 && sleeps.get(0) <= 12_500, "sleeps " + sleeps);
+  }
+
+  @Test
+  void executeStatementRetries503WithAnHttpDateRetryAfter() throws Exception {
+    respondInOrder(
+        status(503).withHeader("Retry-After", retryAfterInTenSeconds()), executeStatementReply());
+
+    thriftClient().ExecuteStatement(executeRequest());
+
+    assertEquals(2, requestCount());
+    assertEquals(1, sleeps.size());
+    assertTrue(sleeps.get(0) >= 8_000 && sleeps.get(0) <= 12_500, "sleeps " + sleeps);
   }
 
   @Test
@@ -319,7 +344,7 @@ class ThriftSqlRetryFixtureTest {
   }
 
   @Test
-  void statusPollRetriesTheSameIoError() throws Exception {
+  void statusPollRetriesAnEmptyResponse() throws Exception {
     respondInOrder(aResponse().withFault(Fault.EMPTY_RESPONSE), statusReply());
 
     thriftClient().GetOperationStatus(statusRequest());
@@ -347,7 +372,7 @@ class ThriftSqlRetryFixtureTest {
   }
 
   @Test
-  void exhaustedGatewayRetriesKeepMainsHttpError() {
+  void exhaustedGatewayRetriesSurfaceTheHttpError() {
     server.stubFor(post(urlEqualTo(PATH)).willReturn(status(502)));
 
     TTransportException error =
@@ -363,7 +388,7 @@ class ThriftSqlRetryFixtureTest {
   }
 
   @Test
-  void exhaustedUnavailableBudgetKeepsMainsRetryFailure() throws Exception {
+  void exhaustedUnavailableBudgetRaisesRetryFailure() throws Exception {
     when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(1);
     rebuildHttpClient();
     server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503).withHeader("Retry-After", "1")));
@@ -531,5 +556,114 @@ class ThriftSqlRetryFixtureTest {
     } finally {
       Thread.interrupted();
     }
+  }
+
+  @Test
+  void exhaustedCustomCodeRetriesRaiseRetryFailure() throws Exception {
+    when(context.getApiRetriableHttpCodes()).thenReturn(Set.of(500));
+    when(context.getApiRetryTimeout()).thenReturn(1);
+    rebuildHttpClient();
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(500)));
+
+    TTransportException error =
+        assertThrows(
+            TTransportException.class, () -> thriftClient().ExecuteStatement(executeRequest()));
+
+    // The first wait of about 2 s does not fit a 1 s ApiRetryTimeout.
+    assertEquals(1, requestCount());
+    DatabricksHttpException cause =
+        assertInstanceOf(DatabricksHttpException.class, error.getCause());
+    assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), cause.getSQLState());
+    assertEquals(1019, DatabricksDriverErrorCode.valueOf(cause.getSQLState()).getCode());
+    assertEquals(
+        500,
+        assertInstanceOf(DatabricksRetryHandlerException.class, cause.getCause()).getErrCode());
+  }
+
+  @Test
+  void customCodeRetryFitsWithinTheApiRetryTimeout() throws Exception {
+    when(context.getApiRetriableHttpCodes()).thenReturn(Set.of(500));
+    when(context.getApiRetryTimeout()).thenReturn(5);
+    rebuildHttpClient();
+    respondInOrder(status(500), executeStatementReply());
+
+    thriftClient().ExecuteStatement(executeRequest());
+
+    assertEquals(2, requestCount());
+    assertExponentialSleeps(1);
+  }
+
+  @Test
+  void customCodeWaitsGrowBeyondTenSeconds() throws Exception {
+    when(context.getApiRetriableHttpCodes()).thenReturn(Set.of(500));
+    rebuildHttpClient();
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(500)));
+
+    assertThrows(
+        TTransportException.class, () -> thriftClient().ExecuteStatement(executeRequest()));
+
+    // Waits double from 2 s, so the fourth retry waits about 16 s rather than the old 10 s cap.
+    assertTrue(sleeps.size() >= 4, "sleeps " + sleeps);
+    assertTrue(sleeps.get(3) > 10_000, "sleeps " + sleeps);
+  }
+
+  @Test
+  void slowFailedAttemptCountsTowardTheUnavailableBudget() throws Exception {
+    when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(3);
+    rebuildHttpClient();
+    // The 2 s attempt plus a wait of about 2.1 s exceeds the 3 s budget.
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(502).withFixedDelay(2_000)));
+
+    assertThrows(
+        TTransportException.class, () -> thriftClient().OpenSession(new TOpenSessionReq()));
+
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
+  }
+
+  @Test
+  void unavailableBudgetBoundsNewlyRetriedGatewayErrors() throws Exception {
+    when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(1);
+    rebuildHttpClient();
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(502)));
+
+    assertThrows(
+        TTransportException.class, () -> thriftClient().OpenSession(new TOpenSessionReq()));
+
+    // The first wait of about 2.1 s does not fit a 1 s budget.
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
+  }
+
+  @Test
+  void temporarilyUnavailableRetryFlagFromTheUrlTurnsOff503Retries() throws Exception {
+    context =
+        DatabricksConnectionContextFactory.create(
+            WAREHOUSE_JDBC_URL + ";TemporarilyUnavailableRetry=0", new Properties());
+    rebuildHttpClient();
+    server.stubFor(post(urlEqualTo(PATH)).willReturn(status(503).withHeader("Retry-After", "1")));
+
+    assertThrows(
+        TTransportException.class, () -> thriftClient().OpenSession(new TOpenSessionReq()));
+
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
+  }
+
+  @Test
+  void responseBodyReadFailureIsNotRetried() {
+    server.stubFor(
+        post(urlEqualTo(PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/x-thrift")
+                    .withFault(Fault.MALFORMED_RESPONSE_CHUNK)));
+
+    assertThrows(
+        TTransportException.class, () -> thriftClient().GetOperationStatus(statusRequest()));
+
+    assertEquals(1, requestCount());
+    assertEquals(Collections.emptyList(), sleeps);
   }
 }

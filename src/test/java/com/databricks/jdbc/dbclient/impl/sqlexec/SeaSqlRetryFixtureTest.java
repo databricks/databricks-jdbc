@@ -3,24 +3,30 @@ package com.databricks.jdbc.dbclient.impl.sqlexec;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.request;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.databricks.jdbc.api.impl.DatabricksConnection;
 import com.databricks.jdbc.api.impl.DatabricksConnectionContext;
 import com.databricks.jdbc.api.impl.ImmutableSessionInfo;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.IDatabricksComputeResource;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.Warehouse;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRequestType;
 import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
@@ -31,6 +37,7 @@ import com.databricks.sdk.core.DatabricksError;
 import com.databricks.sdk.core.DatabricksException;
 import com.databricks.sdk.core.HeaderFactory;
 import com.databricks.sdk.core.commons.CommonsHttpClient;
+import com.databricks.sdk.core.http.HttpClient;
 import com.databricks.sdk.core.http.Request;
 import com.databricks.sdk.service.sql.StatementResponse;
 import com.github.tomakehurst.wiremock.WireMockServer;
@@ -44,9 +51,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** SEA requests through the production ApiClient wiring against a local HTTP server. */
 class SeaSqlRetryFixtureTest {
@@ -58,11 +72,24 @@ class SeaSqlRetryFixtureTest {
           + ";";
   private static final String CREATE_SESSION =
       "/api/2.0/sql/warehouses/" + WAREHOUSE_ID + "/sessions";
+  private static final String APC_CREATE_SESSION = "/api/2.0/sql/sessions/";
+  private static final String SESSION = "/api/2.0/sql/sessions/s1";
+  private static final String REALTIME_SESSION =
+      "/api/2.0/sql/warehouses/" + WAREHOUSE_ID + "/sessions/s1";
   private static final String STATEMENTS = "/api/2.0/sql/statements/";
+  private static final String STATEMENT = "/api/2.0/sql/statements/stmt";
   private static final String STATUS = "/api/2.0/sql/statements/stmt/status";
+  private static final String CHUNK = "/api/2.0/sql/statements/stmt/result/chunks/0";
+  private static final String CANCEL = "/api/2.0/sql/statements/stmt/cancel";
+  private static final String POLLED_STATEMENT = "/api/2.0/sql/statements/st1";
+  private static final String SUCCEEDED =
+      "{\"statement_id\":\"st1\",\"status\":{\"state\":\"SUCCEEDED\"}}";
   private static final IDatabricksComputeResource WAREHOUSE = new Warehouse(WAREHOUSE_ID);
+  private static final AllPurposeCluster APC =
+      new AllPurposeCluster("9999999999999999", "0101-000000-abcdefgh");
 
   private final List<Long> sleeps = new ArrayList<>();
+  private final List<Request> sent = new ArrayList<>();
   private WireMockServer server;
   private DatabricksConfig config;
 
@@ -75,12 +102,21 @@ class SeaSqlRetryFixtureTest {
             .setHost(server.baseUrl())
             .setAuthType("pat")
             .setToken("token")
-            .setHttpClient(new CommonsHttpClient.Builder().withTimeoutSeconds(30).build());
+            .setHttpClient(
+                recording(new CommonsHttpClient.Builder().withTimeoutSeconds(30).build()));
   }
 
   @AfterEach
   void tearDown() {
     server.stop();
+  }
+
+  /** Records every request that reaches the SDK transport, as the SDK passed it on. */
+  private HttpClient recording(HttpClient delegate) {
+    return request -> {
+      sent.add(request);
+      return delegate.execute(request);
+    };
   }
 
   private static IDatabricksConnectionContext context(String parameters) throws Exception {
@@ -169,19 +205,79 @@ class SeaSqlRetryFixtureTest {
     assertExponentialSleeps(5);
   }
 
-  @Test
-  void createSessionRetriesGatewayErrors() throws Exception {
-    for (int status : new int[] {408, 502, 504, 503, 429}) {
-      server.resetAll();
-      sleeps.clear();
-      respondInOrder(CREATE_SESSION, status(status), sessionCreated());
+  @ParameterizedTest(name = "HTTP {0}")
+  @ValueSource(ints = {408, 502, 504, 503, 429})
+  void createSessionRetriesGatewayErrors(int status) throws Exception {
+    respondInOrder(CREATE_SESSION, status(status), sessionCreated());
 
-      ImmutableSessionInfo session = client("").createSession(WAREHOUSE, null, null, null);
+    ImmutableSessionInfo session = client("").createSession(WAREHOUSE, null, null, null);
 
-      assertEquals("s1", session.sessionId());
-      assertEquals(2, requests(CREATE_SESSION), "HTTP " + status);
-      assertExponentialSleeps(1);
+    assertEquals("s1", session.sessionId());
+    assertEquals(2, requests(CREATE_SESSION), "HTTP " + status);
+    assertExponentialSleeps(1);
+  }
+
+  static Stream<Arguments> createSessionRetrySettings() {
+    return Stream.of(
+        // URL parameters, HTTP status, Retry-After, requests sent
+        Arguments.of("RateLimitRetry=0", 429, null, 1),
+        Arguments.of("TemporarilyUnavailableRetry=0", 503, "1", 1),
+        Arguments.of("TemporarilyUnavailableRetry=0", 503, null, 1),
+        Arguments.of("TemporarilyUnavailableRetryTimeout=1", 502, null, 1),
+        Arguments.of("", 502, null, 6));
+  }
+
+  @ParameterizedTest(name = "[{0}] HTTP {1} -> {3} request(s)")
+  @MethodSource("createSessionRetrySettings")
+  void createSessionFollowsTheUrlRetrySettings(
+      String parameters, int status, String retryAfter, int expectedRequests) throws Exception {
+    ResponseDefinitionBuilder response = status(status);
+    if (retryAfter != null) {
+      response = response.withHeader("Retry-After", retryAfter);
     }
+    server.stubFor(any(urlPathEqualTo(CREATE_SESSION)).willReturn(response));
+    DatabricksSdkClient client = client(context(parameters), sleeps::add);
+
+    assertThrows(Exception.class, () -> client.createSession(WAREHOUSE, null, null, null));
+
+    assertEquals(expectedRequests, requests(CREATE_SESSION));
+  }
+
+  static Stream<Arguments> executeStatementRetrySettings() {
+    return Stream.of(
+        // URL parameters, requests sent, whether the INSERT succeeds
+        Arguments.of("", 1, false),
+        Arguments.of("ApiRetriableHttpCodes=500;ApiRetryTimeout=1", 1, false),
+        Arguments.of("ApiRetriableHttpCodes=500;ApiRetryTimeout=5", 2, true),
+        Arguments.of("ApiRetriableHttpCodes=500", 2, true));
+  }
+
+  @ParameterizedTest(name = "[{0}] -> {1} request(s)")
+  @MethodSource("executeStatementRetrySettings")
+  void nonIdempotentExecuteStatementRetriesOnlyTheConfiguredCodes(
+      String parameters, int expectedRequests, boolean succeeds) throws Exception {
+    respondInOrder(CREATE_SESSION, sessionCreated());
+    respondInOrder(STATEMENTS, status(500), json(SUCCEEDED));
+    DatabricksSdkClient client = client(parameters);
+    DatabricksConnection connection = new DatabricksConnection(context(parameters), client);
+    connection.open();
+    Executable insert =
+        () ->
+            client.executeStatement(
+                "INSERT INTO t VALUES (1)",
+                WAREHOUSE,
+                new HashMap<>(),
+                StatementType.UPDATE,
+                connection.getSession(),
+                null,
+                null);
+
+    if (succeeds) {
+      assertDoesNotThrow(insert);
+    } else {
+      assertThrows(Exception.class, insert);
+    }
+    assertEquals(expectedRequests, requests(STATEMENTS));
   }
 
   @Test
@@ -343,24 +439,22 @@ class SeaSqlRetryFixtureTest {
     assertTrue(cause.getMessage().contains("Unknown worker environment"), cause.getMessage());
   }
 
-  @Test
-  void longerRateLimitBudgetAllowsMoreCreateSessionAttempts() throws Exception {
+  @ParameterizedTest(name = "RateLimitRetryTimeout={0} s")
+  @CsvSource({"1, 1", "5, 2"})
+  void longerRateLimitBudgetAllowsMoreCreateSessionAttempts(int budget, int expectedRequests)
+      throws Exception {
     server.stubFor(any(urlPathEqualTo(CREATE_SESSION)).willReturn(status(429)));
-    int[] attempts = new int[2];
-    int[] budgets = {1, 5};
-    for (int i = 0; i < budgets.length; i++) {
-      server.resetRequests();
-      DatabricksSdkClient client =
-          client(context("RateLimitRetryTimeout=" + budgets[i]), Thread::sleep);
-      DatabricksException error =
-          assertThrows(
-              DatabricksException.class, () -> client.createSession(WAREHOUSE, null, null, null));
-      // Main's SDK raised DatabricksException once its 429 retries ran out; the type is kept.
-      assertEquals(429, assertInstanceOf(DatabricksError.class, error.getCause()).getStatusCode());
-      attempts[i] = requests(CREATE_SESSION);
-    }
-    assertEquals(1, attempts[0], "1 s cannot fit the first 2 s backoff");
-    assertEquals(2, attempts[1], "5 s fits one retry");
+    DatabricksSdkClient client = client(context("RateLimitRetryTimeout=" + budget), Thread::sleep);
+
+    DatabricksException error =
+        assertThrows(
+            DatabricksException.class, () -> client.createSession(WAREHOUSE, null, null, null));
+    // Main's SDK raised DatabricksException once its 429 retries ran out; the type is kept.
+    assertEquals(429, assertInstanceOf(DatabricksError.class, error.getCause()).getStatusCode());
+    assertEquals(
+        expectedRequests,
+        requests(CREATE_SESSION),
+        budget == 1 ? "1 s cannot fit the first 2 s backoff" : "5 s fits one retry");
   }
 
   @Test
@@ -380,7 +474,22 @@ class SeaSqlRetryFixtureTest {
   }
 
   @Test
-  void exhaustedGatewayRetriesKeepMainsCreateSessionError() throws Exception {
+  void slowFailedAttemptCountsTowardTheUnavailableBudget() throws Exception {
+    // The 2 s attempt plus a wait of about 2.1 s exceeds the 3 s budget.
+    server.stubFor(
+        any(urlPathEqualTo(CREATE_SESSION)).willReturn(status(502).withFixedDelay(2_000)));
+    DatabricksSdkClient client =
+        client(context("TemporarilyUnavailableRetryTimeout=3"), sleeps::add);
+
+    assertThrows(
+        DatabricksSQLException.class, () -> client.createSession(WAREHOUSE, null, null, null));
+
+    assertEquals(1, requests(CREATE_SESSION));
+    assertTrue(sleeps.isEmpty(), "sleeps " + sleeps);
+  }
+
+  @Test
+  void exhaustedGatewayRetriesRaiseConnectionError() throws Exception {
     server.stubFor(any(urlPathEqualTo(CREATE_SESSION)).willReturn(status(502)));
 
     DatabricksSQLException error =
@@ -481,6 +590,362 @@ class SeaSqlRetryFixtureTest {
     assertTrue(
         closes >= 2 && closes <= 3, "APC close is CLOSE_STATEMENT, at most 2 retries: " + closes);
     assertTrue(sleeps.stream().mapToLong(Long::longValue).sum() <= 5_000, "sleeps " + sleeps);
+  }
+
+  /** SDK call site, its stubs, the request it sends and the type the request must carry. */
+  @FunctionalInterface
+  private interface SqlCall {
+    void run(WireMockServer server, DatabricksSdkClient client) throws Exception;
+  }
+
+  private static void stub(WireMockServer server, String method, String path, String body) {
+    server.stubFor(request(method, urlPathEqualTo(path)).willReturn(json(body)));
+  }
+
+  private static ImmutableSessionInfo sessionInfo(
+      IDatabricksComputeResource compute, boolean realtime) {
+    return ImmutableSessionInfo.builder()
+        .computeResource(compute)
+        .sessionId("s1")
+        .realtimeSession(realtime)
+        .build();
+  }
+
+  private static IDatabricksSession session(IDatabricksComputeResource compute) throws Exception {
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn("s1");
+    when(session.getSessionInfo()).thenReturn(sessionInfo(compute, false));
+    when(session.getComputeResource()).thenReturn(compute);
+    // The result set built after the call reads the connection's settings.
+    when(session.getConnectionContext()).thenReturn(context(""));
+    return session;
+  }
+
+  private static Arguments callSite(
+      String name, String method, String path, SqlRequestType type, SqlCall call) {
+    return Arguments.of(name, method, path, type, call);
+  }
+
+  static Stream<Arguments> sqlCallSites() {
+    return Stream.of(
+        callSite(
+            "createSession on a warehouse",
+            "POST",
+            CREATE_SESSION,
+            SqlRequestType.CREATE_SESSION,
+            (server, client) -> {
+              stub(server, "POST", CREATE_SESSION, "{\"session_id\":\"s1\"}");
+              client.createSession(WAREHOUSE, null, null, null);
+            }),
+        callSite(
+            "createSession on an all-purpose cluster",
+            "POST",
+            APC_CREATE_SESSION,
+            SqlRequestType.CREATE_SESSION,
+            (server, client) -> {
+              stub(server, "POST", APC_CREATE_SESSION, "{\"session_id\":\"s1\"}");
+              client.createSession(APC, null, null, null);
+            }),
+        callSite(
+            "deleteSession on a warehouse",
+            "DELETE",
+            SESSION,
+            SqlRequestType.CLOSE_SESSION,
+            (server, client) -> {
+              stub(server, "DELETE", SESSION, "{}");
+              client.deleteSession(sessionInfo(WAREHOUSE, false));
+            }),
+        callSite(
+            "deleteSession on an all-purpose cluster",
+            "DELETE",
+            SESSION,
+            SqlRequestType.CLOSE_SESSION,
+            (server, client) -> {
+              stub(server, "DELETE", SESSION, "{}");
+              client.deleteSession(sessionInfo(APC, false));
+            }),
+        callSite(
+            "deleteSession on a realtime warehouse session",
+            "DELETE",
+            REALTIME_SESSION,
+            SqlRequestType.CLOSE_SESSION,
+            (server, client) -> {
+              stub(server, "DELETE", REALTIME_SESSION, "{}");
+              client.deleteSession(sessionInfo(WAREHOUSE, true));
+            }),
+        callSite(
+            "sync executeStatement on a warehouse",
+            "POST",
+            STATEMENTS,
+            SqlRequestType.EXECUTE_STATEMENT,
+            (server, client) -> {
+              stub(server, "POST", STATEMENTS, SUCCEEDED);
+              client.executeStatement(
+                  "SELECT 1",
+                  WAREHOUSE,
+                  new HashMap<>(),
+                  StatementType.QUERY,
+                  session(WAREHOUSE),
+                  null,
+                  null);
+            }),
+        callSite(
+            "sync metadata query on a warehouse",
+            "POST",
+            STATEMENTS,
+            SqlRequestType.EXECUTE_METADATA_QUERY,
+            (server, client) -> {
+              stub(server, "POST", STATEMENTS, SUCCEEDED);
+              client.executeStatement(
+                  "SHOW CATALOGS",
+                  WAREHOUSE,
+                  new HashMap<>(),
+                  StatementType.METADATA,
+                  session(WAREHOUSE),
+                  null,
+                  null);
+            }),
+        callSite(
+            "sync executeStatement on an all-purpose cluster",
+            "POST",
+            STATEMENTS,
+            SqlRequestType.EXECUTE_STATEMENT,
+            (server, client) -> {
+              stub(server, "POST", STATEMENTS, SUCCEEDED);
+              client.executeStatement(
+                  "SELECT 1", APC, new HashMap<>(), StatementType.QUERY, session(APC), null, null);
+            }),
+        callSite(
+            "sync metadata query on an all-purpose cluster",
+            "POST",
+            STATEMENTS,
+            SqlRequestType.EXECUTE_METADATA_QUERY,
+            (server, client) -> {
+              stub(server, "POST", STATEMENTS, SUCCEEDED);
+              client.executeStatement(
+                  "SHOW CATALOGS",
+                  APC,
+                  new HashMap<>(),
+                  StatementType.METADATA,
+                  session(APC),
+                  null,
+                  null);
+            }),
+        callSite(
+            "async executeStatement on a warehouse",
+            "POST",
+            STATEMENTS,
+            SqlRequestType.EXECUTE_STATEMENT,
+            (server, client) -> {
+              stub(
+                  server,
+                  "POST",
+                  STATEMENTS,
+                  "{\"statement_id\":\"st1\",\"status\":{\"state\":\"PENDING\"}}");
+              client.executeStatementAsync(
+                  "SELECT 1", WAREHOUSE, new HashMap<>(), session(WAREHOUSE), null);
+            }),
+        callSite(
+            "async executeStatement on an all-purpose cluster",
+            "POST",
+            STATEMENTS,
+            SqlRequestType.EXECUTE_STATEMENT,
+            (server, client) -> {
+              stub(
+                  server,
+                  "POST",
+                  STATEMENTS,
+                  "{\"statement_id\":\"st1\",\"status\":{\"state\":\"PENDING\"}}");
+              client.executeStatementAsync("SELECT 1", APC, new HashMap<>(), session(APC), null);
+            }),
+        callSite(
+            "execute poll on a warehouse",
+            "GET",
+            POLLED_STATEMENT,
+            SqlRequestType.GET_STATEMENT_STATUS,
+            (server, client) -> {
+              stub(
+                  server,
+                  "POST",
+                  STATEMENTS,
+                  "{\"statement_id\":\"st1\",\"status\":{\"state\":\"RUNNING\"}}");
+              stub(server, "GET", POLLED_STATEMENT, SUCCEEDED);
+              client.executeStatement(
+                  "SELECT 1",
+                  WAREHOUSE,
+                  new HashMap<>(),
+                  StatementType.QUERY,
+                  session(WAREHOUSE),
+                  null,
+                  null);
+            }),
+        callSite(
+            "execute poll on an all-purpose cluster",
+            "GET",
+            POLLED_STATEMENT,
+            SqlRequestType.GET_STATEMENT_STATUS,
+            (server, client) -> {
+              stub(
+                  server,
+                  "POST",
+                  STATEMENTS,
+                  "{\"statement_id\":\"st1\",\"status\":{\"state\":\"RUNNING\"}}");
+              stub(server, "GET", POLLED_STATEMENT, SUCCEEDED);
+              client.executeStatement(
+                  "SELECT 1", APC, new HashMap<>(), StatementType.QUERY, session(APC), null, null);
+            }),
+        callSite(
+            "getStatementResult on a warehouse",
+            "GET",
+            STATEMENT,
+            SqlRequestType.GET_STATEMENT_STATUS,
+            (server, client) -> {
+              stub(server, "GET", STATEMENT, SUCCEEDED);
+              client.getStatementResult(StatementId.deserialize("stmt"), session(WAREHOUSE), null);
+            }),
+        callSite(
+            "getStatementResult on an all-purpose cluster",
+            "GET",
+            STATEMENT,
+            SqlRequestType.GET_STATEMENT_STATUS,
+            (server, client) -> {
+              stub(server, "GET", STATEMENT, SUCCEEDED);
+              client.getStatementResult(
+                  StatementId.forAllPurposeCluster("stmt", APC), session(APC), null);
+            }),
+        callSite(
+            "checkStatementAlive on a warehouse",
+            "GET",
+            STATUS,
+            SqlRequestType.GET_STATEMENT_STATUS,
+            (server, client) -> {
+              stub(server, "GET", STATUS, "{\"state\":\"RUNNING\"}");
+              client.checkStatementAlive(StatementId.deserialize("stmt"));
+            }),
+        callSite(
+            "checkStatementAlive on an all-purpose cluster",
+            "GET",
+            STATUS,
+            SqlRequestType.GET_STATEMENT_STATUS,
+            (server, client) -> {
+              stub(server, "GET", STATUS, "{\"state\":\"RUNNING\"}");
+              client.checkStatementAlive(StatementId.forAllPurposeCluster("stmt", APC));
+            }),
+        callSite(
+            "getResultChunks on a warehouse",
+            "GET",
+            CHUNK,
+            SqlRequestType.GET_RESULT_CHUNKS,
+            (server, client) -> {
+              stub(server, "GET", CHUNK, "{}");
+              client.getResultChunks(StatementId.deserialize("stmt"), 0, 0);
+            }),
+        callSite(
+            "getResultChunks on an all-purpose cluster",
+            "GET",
+            CHUNK,
+            SqlRequestType.GET_RESULT_CHUNKS,
+            (server, client) -> {
+              stub(server, "GET", CHUNK, "{}");
+              client.getResultChunks(StatementId.forAllPurposeCluster("stmt", APC), 0, 0);
+            }),
+        callSite(
+            "chunk data fetch on a warehouse",
+            "GET",
+            CHUNK,
+            SqlRequestType.GET_RESULT_CHUNKS,
+            (server, client) -> {
+              stub(server, "GET", CHUNK, "{}");
+              client.getResultChunksData(StatementId.deserialize("stmt"), 0);
+            }),
+        callSite(
+            "chunk data fetch on an all-purpose cluster",
+            "GET",
+            CHUNK,
+            SqlRequestType.GET_RESULT_CHUNKS,
+            (server, client) -> {
+              stub(server, "GET", CHUNK, "{}");
+              client.getResultChunksData(StatementId.forAllPurposeCluster("stmt", APC), 0);
+            }),
+        callSite(
+            "closeStatement on a warehouse",
+            "DELETE",
+            STATEMENT,
+            SqlRequestType.CLOSE_STATEMENT,
+            (server, client) -> {
+              stub(server, "DELETE", STATEMENT, "{}");
+              client.closeStatement(StatementId.deserialize("stmt"));
+            }),
+        callSite(
+            "closeStatement on an all-purpose cluster",
+            "DELETE",
+            STATEMENT,
+            SqlRequestType.CLOSE_STATEMENT,
+            (server, client) -> {
+              stub(server, "DELETE", STATEMENT, "{}");
+              client.closeStatement(StatementId.forAllPurposeCluster("stmt", APC));
+            }),
+        callSite(
+            "cancelStatement on a warehouse",
+            "POST",
+            CANCEL,
+            SqlRequestType.CANCEL_STATEMENT,
+            (server, client) -> {
+              stub(server, "POST", CANCEL, "{}");
+              client.cancelStatement(StatementId.deserialize("stmt"));
+            }),
+        callSite(
+            "cancelStatement on an all-purpose cluster",
+            "POST",
+            CANCEL,
+            SqlRequestType.CANCEL_STATEMENT,
+            (server, client) -> {
+              stub(server, "POST", CANCEL, "{}");
+              client.cancelStatement(StatementId.forAllPurposeCluster("stmt", APC));
+            }));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("sqlCallSites")
+  void everySqlCallSiteTagsItsRequestType(
+      String name, String method, String path, SqlRequestType type, SqlCall call) throws Exception {
+    call.run(server, client(""));
+
+    Request request =
+        sent.stream()
+            .filter(r -> method.equals(r.getMethod()) && path.equals(r.getUri().getPath()))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("no " + method + " " + path + " was sent"));
+    assertEquals(type, assertInstanceOf(SeaRetryingHttpClient.SqlRequest.class, request).type);
+  }
+
+  @Test
+  void persistentEmptyResponsesOnAStatusPollAreSentUpToTwentyFourTimes() throws Exception {
+    server.stubFor(
+        any(urlPathEqualTo(STATUS)).willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+
+    assertThrows(
+        DatabricksSQLException.class,
+        () -> client("").checkStatementAlive(StatementId.deserialize("stmt")));
+
+    // 6 policy attempts; Apache's default I/O retry re-sends each GET up to 3 times.
+    assertEquals(24, requests(STATUS));
+    assertEquals(5, sleeps.size());
+  }
+
+  @Test
+  void persistentEmptyResponsesOnACloseAreSentAtMostTwelveTimes() throws Exception {
+    server.stubFor(
+        any(urlPathEqualTo(STATEMENT)).willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+
+    assertThrows(Exception.class, () -> client("").closeStatement(StatementId.deserialize("stmt")));
+
+    // At most 2 retries, so at most 3 policy attempts; the second retry runs only if both jittered
+    // waits fit the 5 s cleanup budget. Apache sends each DELETE attempt 4 times.
+    int sends = requests(STATEMENT);
+    assertTrue(sleeps.size() >= 1 && sleeps.size() <= 2, "sleeps " + sleeps);
+    assertEquals(4 * (sleeps.size() + 1), sends, "sleeps " + sleeps);
+    assertTrue(sends <= 12, "sent " + sends);
   }
 
   @Test
