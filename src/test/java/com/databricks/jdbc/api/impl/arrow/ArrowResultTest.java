@@ -1094,6 +1094,24 @@ public class ArrowResultTest {
     props.setProperty("EnableQueryResultDownload", "0");
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
+    assertFalse(connectionContext.isBoundedSeaApiEnabled());
+    assertInlineContinuationUsesPagedArrowChunkProvider(connectionContext);
+  }
+
+  @Test
+  public void testBoundedSeaApiInlineContinuationUsesSeaInlineProvider() throws Exception {
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "1");
+    props.setProperty("EnableQueryResultDownload", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(JDBC_URL, props);
+    assertTrue(connectionContext.isBoundedSeaApiEnabled());
+    assertFalse(connectionContext.isAllPurposeCluster());
+    assertInlineContinuationUsesPagedArrowChunkProvider(connectionContext);
+  }
+
+  private void assertInlineContinuationUsesPagedArrowChunkProvider(
+      IDatabricksConnectionContext connectionContext) throws Exception {
     DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
 
     byte[] attachment = createInlineArrowAttachment();
@@ -1148,8 +1166,7 @@ public class ArrowResultTest {
     resultData.setNextChunkIndex(1L);
 
     ArrowResult result =
-        new ArrowResult(
-            resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient);
+        new ArrowResult(resultManifest, resultData, STATEMENT_ID, localSession, mockHttpClient);
 
     assertInstanceOf(InlineChunkProvider.class, result.getChunkProvider());
     assertDoesNotThrow(result::close);
