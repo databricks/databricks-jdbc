@@ -69,6 +69,23 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
+  void acceptsMissingInitialPageForEmptyResult() throws Exception {
+    SeaColumnarBatchFetcher fetcher =
+        new SeaColumnarBatchFetcher(null, manifest(1L).setTotalRowCount(0L), STATEMENT_ID, session);
+    assertTrue(fetcher.getInitialResponse().getResults().getColumns().isEmpty());
+
+    SeaColumnarBatchFetcher unknownCount =
+        new SeaColumnarBatchFetcher(null, manifest(1L), STATEMENT_ID, session);
+    assertFalse(unknownCount.getInitialResponse().isHasMoreRows());
+  }
+
+  @Test
+  void rejectsMissingInitialPageForNonEmptyResult() {
+    assertInvalidState(
+        constructionFailure(null, manifest(1L).setTotalRowCount(2L)), "Missing SEA result page 0");
+  }
+
+  @Test
   void rejectsMissingColumnarDataForNonEmptyPage() {
     assertInvalidState(
         constructionFailure(new ResultData().setRowCount(1L), manifest(1L)),
