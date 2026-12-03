@@ -1097,6 +1097,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   @Override
   public boolean isFirst() throws SQLException {
     checkIfClosed();
+    // Exhausted cursors keep their final row index; after next() returns false they are AFTER last.
+    if (usesExhaustionForCursorState() && streamingSeaResultExhausted) {
+      return false;
+    }
     return executionResult.getCurrentRow() == 0;
   }
 
