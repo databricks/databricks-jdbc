@@ -92,8 +92,21 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
   private TFetchResultsResp adaptPage(
       ResultData page, long expectedChunkIndex, long expectedRowOffset)
       throws DatabricksSQLException {
-    if (page == null || page.getColumnarData() == null) {
+    if (page == null) {
+      throw invalid("Missing SEA result page " + expectedChunkIndex);
+    }
+    ColumnarData columnarData = page.getColumnarData();
+    boolean hasUnexpectedPayload =
+        page.getAttachment() != null
+            || page.getArrowBatches() != null
+            || page.getDataArray() != null
+            || page.getExternalLinks() != null;
+    if (columnarData == null
+        && (hasUnexpectedPayload || (page.getRowCount() != null && page.getRowCount() != 0))) {
       throw invalid("Missing columnar_data in SEA result page " + expectedChunkIndex);
+    }
+    if (columnarData == null) {
+      columnarData = new ColumnarData();
     }
     if (page.getChunkIndex() != null && page.getChunkIndex() != expectedChunkIndex) {
       throw invalid(
@@ -114,9 +127,9 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
               expectedChunkIndex, page.getNextChunkIndex()));
     }
 
-    TRowSet rowSet = toThriftRowSet(page.getColumnarData());
+    TRowSet rowSet = toThriftRowSet(columnarData);
     ColumnarRowView rowView = new ColumnarRowView(rowSet);
-    validateSchema(rowView, page);
+    validateSchema(rowView, columnarData, page);
     long rowCount = rowView.getRowCount();
     if (page.getRowCount() != null && page.getRowCount() != rowCount) {
       throw invalid(
@@ -143,11 +156,11 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
     return new TFetchResultsResp().setResults(rowSet).setHasMoreRows(nextChunkIndex != null);
   }
 
-  private void validateSchema(ColumnarRowView rowView, ResultData page)
+  private void validateSchema(
+      ColumnarRowView rowView, ColumnarData columnarData, ResultData page)
       throws DatabricksSQLException {
     boolean emptyPage =
-        (page.getColumnarData().getColumns() == null
-                || page.getColumnarData().getColumns().isEmpty())
+        (columnarData.getColumns() == null || columnarData.getColumns().isEmpty())
             && (page.getRowCount() == null || page.getRowCount() == 0L);
     if (manifest.getSchema() != null
         && manifest.getSchema().getColumnCount() != null

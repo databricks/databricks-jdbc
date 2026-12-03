@@ -205,6 +205,25 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
+  public void testGetResultSet_columnBasedSetEmptyPageWithoutColumnarData() throws Exception {
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.COLUMN_BASED_SET)
+            .setSchema(new ResultSchema().setColumnCount(1L));
+    ResultData data =
+        new ObjectMapper()
+            .readValue("{\"chunk_index\":0,\"row_offset\":0,\"row_count\":0}", ResultData.class);
+
+    IExecutionResult result =
+        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
+
+    assertFalse(result.next());
+    result.close();
+  }
+
+  @Test
   public void testGetResultSet_columnBasedSetMultipleChunksUsesSeaContinuation()
       throws SQLException {
     when(session.getConnectionContext()).thenReturn(connectionContext);
