@@ -108,7 +108,7 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   statement URLs, including polling and explicit result fetches, chunk fetches, and
   CloseStatement. APC uses those standard URLs, but the SEA REST bindings for
   GetStatementResult, GetResultData, and CloseStatement declare no request body.
-  - Bounded SEA inline Arrow (#1734, `SeaInlineArrowChunkProvider`, LZ4 in
+  - Bounded SEA inline Arrow (#1734, `PagedArrowChunkProvider`, LZ4 in
   `DecompressionUtil`) and CloudFetch external links are the existing SEA result paths.
   - `DatabricksSdkClient` already sends `X-Databricks-Metadata-Operation-Type` for SEA metadata
   via `DatabricksMetadataQueryClient`. `ResultManifest` already has
@@ -164,7 +164,7 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   - `DatabricksSdkClient` logs `computeResource.toString()` during execution, and
   `AllPurposeCluster.toString()` and `DatabricksSession.toString()` include org and cluster ids.
   APC SEA diagnostics must avoid those raw identifiers.
-  - `ArrowStreamResult.convertToChunkLinkFetchResult` already derives external-link
+  - `ArrowResult.convertToChunkLinkFetchResult` already derives external-link
   continuation from the final link; APC paging must preserve that behavior while adding its
   compute query field and testing a multi-link page followed by another page.
 - Draft implementation PR [#1771](https://github.com/databricks/databricks-jdbc/pull/1771)
@@ -742,7 +742,7 @@ succeeds as `UNKNOWN` and result decoding raises the standard unsupported-format
 that wire value and metadata decodes from `columnar_data`. GIVEN pre-change warehouse fixtures
 with `JSON_ARRAY` and `ARROW_STREAM` manifests WHEN each is deserialized and passed through
 `ExecutionResultFactory` and `DatabricksResultSet` THEN the enum round-trips the exact original
-wire name, `JSON_ARRAY` selects `InlineJsonResult`, `ARROW_STREAM` selects `ArrowStreamResult`,
+wire name, `JSON_ARRAY` selects `InlineJsonResult`, `ARROW_STREAM` selects `ArrowResult`,
 and rows and metadata match the pre-change fixtures.
 - AC27: GIVEN an APC query with a large result and at least three RUNNING
 `GetStatementResult` polls WHEN request and response payloads are captured in an integration run
@@ -860,7 +860,7 @@ propagate without fallback.
    `ResultData.arrow_batches` for inline chunks, plus an `ArrowBatchSchemaBuilder` that converts
    `manifest.schema` (`type_text`/`type_json`) into an Arrow `Schema`. Decompress each LZ4 batch
    payload first, then prepend the generated Arrow schema message to inline bare record batches
-   in their original order for `SeaInlineArrowChunkProvider`. CloudFetch external links already
+   in their original order for `PagedArrowChunkProvider`. CloudFetch external links already
    contain complete Arrow IPC streams; pass them unchanged to the existing stream reader. For
    APC, enter the streaming provider through an explicit compute-type check, never through
    `isBoundedSeaApiEnabled`; page by `next_chunk_index`/`row_offset` and never read
@@ -1121,7 +1121,7 @@ implementation review; its completion includes external dogfood gates.
   `ExecutionResultFactoryTest`, `InlineJsonResultTest`, and
   `DatabricksResultSetMetaDataTest` in this first independently compilable PR. Preserve warehouse
   format values. In this PR, round-trip `JSON_ARRAY` and `ARROW_STREAM` manifest fixtures and
-  assert their pre-change `InlineJsonResult` and `ArrowStreamResult` decoders and rows still work;
+  assert their pre-change `InlineJsonResult` and `ArrowResult` decoders and rows still work;
   T10 adds the APC result decoder (R16; AC26).
 - [ ] T2: Add optional `backend_compute` to driver-owned CreateSession, ExecuteStatement, and
    CancelStatement JSON body models and `DeleteSessionRequest` for TerminateSession query

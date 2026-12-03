@@ -27,13 +27,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * ThriftStreamingProvider} for consistency: uses Lock + Condition for signaling, ConcurrentHashMap
  * for indexed batch storage, and explicit batchesInMemory tracking for backpressure.
  *
- * <p>Used when UseBoundedSeaApi=1 AND EnableQueryResultDownload=0.
+ * <p>Used for paged inline Arrow results.
  */
-class SeaInlineArrowChunkProvider implements ChunkProvider {
+class PagedArrowChunkProvider implements ChunkProvider {
 
   private static final JdbcLogger LOGGER =
-      JdbcLoggerFactory.getLogger(SeaInlineArrowChunkProvider.class);
-  private static final String PREFETCH_THREAD_NAME = "sea-inline-prefetcher";
+      JdbcLoggerFactory.getLogger(PagedArrowChunkProvider.class);
+  private static final String PREFETCH_THREAD_NAME = "paged-arrow-prefetcher";
 
   // Configuration
   private final int maxBatchesInMemory;
@@ -73,7 +73,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
   // Prefetch thread
   private final Thread prefetchThread;
 
-  SeaInlineArrowChunkProvider(
+  PagedArrowChunkProvider(
       ResultData initialResultData,
       ResultManifest resultManifest,
       StatementId statementId,
@@ -86,7 +86,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
         new ArrowStreamPageDecoder(resultManifest.getResultCompression()));
   }
 
-  SeaInlineArrowChunkProvider(
+  PagedArrowChunkProvider(
       ResultData initialResultData,
       StatementId statementId,
       IDatabricksSession session,
@@ -137,7 +137,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
     notifyConsumerAdvanced();
 
     LOGGER.debug(
-        "SeaInlineArrowChunkProvider created: statement={}, maxBatches={}, endOfStream={}",
+        "PagedArrowChunkProvider created: statement={}, maxBatches={}, endOfStream={}",
         statementId.toSQLExecStatementId(),
         maxBatchesInMemory,
         endOfStream);
@@ -209,7 +209,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
   public void close() {
     if (closed) return;
 
-    LOGGER.debug("Closing SeaInlineArrowChunkProvider, total rows: {}", totalRowCount.get());
+    LOGGER.debug("Closing PagedArrowChunkProvider, total rows: {}", totalRowCount.get());
     closed = true;
 
     notifyConsumerAdvanced();

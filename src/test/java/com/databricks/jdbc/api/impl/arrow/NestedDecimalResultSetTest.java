@@ -396,7 +396,7 @@ class NestedDecimalResultSetTest {
     when(execution.getObject(0))
         .thenAnswer(
             invocation ->
-                ArrowStreamResult.getObjectWithComplexTypeHandling(
+                ArrowResult.getObjectWithComplexTypeHandling(
                     session, iterator, 0, type, metadata, info));
     DatabricksResultSetMetaData resultMetadata =
         new DatabricksResultSetMetaData(
