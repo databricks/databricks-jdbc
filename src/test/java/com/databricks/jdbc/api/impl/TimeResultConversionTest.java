@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -319,6 +320,24 @@ class TimeResultConversionTest {
       assertTrue(result.next());
       assertNull(result.getObject(1, mapping));
       assertTrue(result.wasNull());
+    }
+  }
+
+  @Test
+  void javaTimeTypeMapKeysTakePrecedenceOnTimeColumns() throws Exception {
+    Map<String, Class<?>> otherJavaTime = new LinkedHashMap<>();
+    otherJavaTime.put("TIME", String.class);
+    otherJavaTime.put("time", OffsetTime.class);
+    Map<String, Class<?>> localTime = new LinkedHashMap<>();
+    localTime.put("TIME", String.class);
+    localTime.put("time", LocalTime.class);
+    try (DatabricksResultSet result =
+        TimeFixtures.inlineResult("TIME(6)", "09:15:00.123456", false, false)) {
+      assertTrue(result.next());
+      assertEquals(result.getTime(1), result.getObject(1, otherJavaTime));
+      assertEquals(LocalTime.parse("09:15:00.123456"), result.getObject(1, localTime));
+      // Other classes use the exact column type name.
+      assertNull(result.getObject(1, Collections.singletonMap("time", String.class)));
     }
   }
 
