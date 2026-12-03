@@ -515,6 +515,10 @@ public class JavaTimeConverterTest {
               java.util.Collections.singletonMap("TIME", type), "TIME"),
           type.getName());
     }
+    // A matching TIME key mapped to null is skipped before its class is read.
+    java.util.Map<String, Class<?>> nullClass = java.util.Collections.singletonMap("TIME", null);
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(nullClass, "TIME"));
+    assertNull(JavaTimeConverter.findJavaTimeMapping(nullClass, "TIME"));
   }
 
   @Test
