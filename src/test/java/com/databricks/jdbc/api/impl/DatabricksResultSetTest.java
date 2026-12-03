@@ -33,6 +33,8 @@ import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
+import com.databricks.jdbc.model.core.ColumnVector;
+import com.databricks.jdbc.model.core.ColumnarData;
 import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
@@ -2448,23 +2450,46 @@ public class DatabricksResultSetTest {
     assertEquals(0, resultSet.getRow(), "getRow() should return 0 when cursor is after last row");
   }
 
+  private DatabricksResultSet getSeaColumnarResultSet(String... values) throws SQLException {
+    when(session.getConnectionContext()).thenReturn(databricksConnectionContext);
+    when(databricksConnectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.COLUMN_BASED_SET)
+            .setSchema(
+                new ResultSchema()
+                    .setColumnCount(1L)
+                    .setColumns(
+                        List.of(
+                            new ColumnInfo()
+                                .setName("value")
+                                .setPosition(0L)
+                                .setTypeName(ColumnInfoTypeName.STRING)
+                                .setTypeText("STRING")
+                                .setTypePrecision(0L)
+                                .setTypeScale(0L))));
+    ResultData data =
+        new ResultData()
+            .setColumnarData(
+                new ColumnarData()
+                    .setColumns(
+                        List.of(
+                            new ColumnVector()
+                                .setStringValues(
+                                    new ColumnVector.Values<>(Arrays.asList(values))))));
+    return new DatabricksResultSet(
+        new StatementStatus().setState(StatementState.SUCCEEDED),
+        STATEMENT_ID,
+        data,
+        manifest,
+        StatementType.QUERY,
+        session,
+        null);
+  }
+
   @Test
-  void testUnknownTotalColumnarDataResultCursorState() throws Exception {
-    ColumnarDataResult columnarResult = mock(ColumnarDataResult.class);
-    DatabricksResultSetMetaData metadata = mock(DatabricksResultSetMetaData.class);
-    when(columnarResult.next()).thenReturn(true, false);
-    when(columnarResult.getCurrentRow()).thenReturn(0L);
-    when(columnarResult.hasNext()).thenReturn(false);
-    assertFalse(metadata.hasKnownTotalRows());
-    DatabricksResultSet resultSet =
-        new DatabricksResultSet(
-            new StatementStatus().setState(StatementState.SUCCEEDED),
-            STATEMENT_ID,
-            StatementType.QUERY,
-            null,
-            columnarResult,
-            metadata,
-            false);
+  void testUnknownTotalSeaColumnarCursorState() throws Exception {
+    DatabricksResultSet resultSet = getSeaColumnarResultSet("value");
 
     assertTrue(resultSet.next());
     assertTrue(resultSet.isLast());
@@ -2474,29 +2499,18 @@ public class DatabricksResultSetTest {
     assertTrue(resultSet.isAfterLast());
     assertFalse(resultSet.isLast());
     assertEquals(0, resultSet.getRow());
+    resultSet.close();
   }
 
   @Test
-  void testEmptyColumnarDataResultIsNeverAfterLast() throws Exception {
-    ColumnarDataResult columnarResult = mock(ColumnarDataResult.class);
-    DatabricksResultSetMetaData metadata = mock(DatabricksResultSetMetaData.class);
-    when(columnarResult.next()).thenReturn(false);
-    when(columnarResult.getCurrentRow()).thenReturn(-1L);
-    lenient().when(columnarResult.hasNext()).thenReturn(false);
-    DatabricksResultSet resultSet =
-        new DatabricksResultSet(
-            new StatementStatus().setState(StatementState.SUCCEEDED),
-            STATEMENT_ID,
-            StatementType.QUERY,
-            null,
-            columnarResult,
-            metadata,
-            false);
+  void testEmptySeaColumnarResultIsNeverAfterLast() throws Exception {
+    DatabricksResultSet resultSet = getSeaColumnarResultSet();
 
     assertFalse(resultSet.isAfterLast());
     assertFalse(resultSet.next());
     assertFalse(resultSet.isAfterLast());
     assertFalse(resultSet.isLast());
+    resultSet.close();
   }
 
   @Test
