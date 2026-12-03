@@ -5,13 +5,16 @@ import static com.databricks.jdbc.common.DatabricksJdbcConstants.SYNTAX_OR_ACCES
 import static com.databricks.jdbc.common.MetadataResultConstants.*;
 import static com.databricks.jdbc.dbclient.impl.common.CommandConstants.METADATA_STATEMENT_ID;
 
+import com.databricks.jdbc.api.impl.ApcParameterCapabilities;
 import com.databricks.jdbc.api.impl.DatabricksResultSet;
 import com.databricks.jdbc.api.impl.ImmutableSqlParameter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.MetadataOperationType;
 import com.databricks.jdbc.common.StatementType;
+import com.databricks.jdbc.common.TelemetryLogLevel;
 import com.databricks.jdbc.common.util.JdbcThreadUtils;
+import com.databricks.jdbc.common.util.SQLInterpolator;
 import com.databricks.jdbc.common.util.WildcardUtil;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.IDatabricksMetadataClient;
@@ -21,6 +24,7 @@ import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -604,6 +608,21 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
       IDatabricksSession session,
       MetadataOperationType metadataOperationType)
       throws SQLException {
+    if (!params.isEmpty()
+        && ApcParameterCapabilities.isApcSea(session)
+        && !ApcParameterCapabilities.supportsNativeParameters(session)) {
+      if (ApcParameterCapabilities.isParameterDowngrade(session)) {
+        String reason = ApcParameterCapabilities.downgradeReason(session);
+        LOGGER.warn("APC metadata parameter downgrade: {}", reason);
+        TelemetryHelper.exportFailureLog(
+            queryExecutionClient.getConnectionContext(),
+            "APC_PARAMETER_DOWNGRADE",
+            reason,
+            TelemetryLogLevel.WARN);
+      }
+      SQL = SQLInterpolator.interpolateSQL(SQL, params);
+      params = java.util.Collections.emptyMap();
+    }
     return queryExecutionClient.executeStatement(
         SQL,
         session.getComputeResource(),

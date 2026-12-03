@@ -236,7 +236,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
         ImmutableSessionInfo.builder()
             .computeResource(computeResource)
             .sessionId(sessionId)
-            .realtimeSession(realtimeSession);
+            .realtimeSession(realtimeSession)
+            .negotiatedProtocolVersion(createSessionResponse.getNegotiatedProtocolVersion());
     SessionVersion initialVersion = createSessionResponse.getSessionVersion();
     if (initialVersion != null && initialVersion.getVersionId() != null) {
       sessionInfo.sessionVersionId(initialVersion.getVersionId());
@@ -534,7 +535,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
 
   @Override
   public boolean supportsNativeParameterBatching(IDatabricksComputeResource computeResource) {
-    return computeResource instanceof Warehouse;
+    return computeResource instanceof Warehouse || computeResource instanceof AllPurposeCluster;
   }
 
   @Override
@@ -552,7 +553,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
         computeLogLabel(computeResource));
     if (!supportsNativeParameterBatching(computeResource)) {
       throw new DatabricksValidationException(
-          "Native parameter batching is only supported on SQL warehouses");
+          "Native parameter batching is only supported on SQL warehouses and all-purpose clusters");
     }
     ExecuteStatementRequest request =
         getBatchRequest(
