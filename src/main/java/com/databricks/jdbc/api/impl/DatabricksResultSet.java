@@ -1131,7 +1131,6 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     if (executionResult instanceof LazyThriftResult
         || executionResult instanceof StreamingColumnarResult
-        || executionResult instanceof ColumnarDataResult
         || executionResult instanceof LazyThriftInlineArrowResult
         || executionResult instanceof StreamingInlineArrowResult) {
       return executionResult.getCurrentRow() >= 0 && !executionResult.hasNext();
@@ -1145,7 +1144,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   }
 
   private boolean usesExhaustionForCursorState() {
-    return executionResult instanceof ColumnarDataResult
+    return resultSetType == ResultSetType.SEA_COLUMNAR_INLINE
         || (executionResult instanceof ArrowResult
             && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows()));
   }

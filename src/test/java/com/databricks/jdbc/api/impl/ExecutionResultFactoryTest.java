@@ -152,7 +152,7 @@ public class ExecutionResultFactoryTest {
     IExecutionResult result =
         ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
 
-    assertInstanceOf(ColumnarDataResult.class, result);
+    assertInstanceOf(StreamingColumnarResult.class, result);
     assertTrue(result.next());
     assertEquals("catalog", result.getObject(0));
     assertEquals(Byte.valueOf((byte) 130), result.getObject(1));
@@ -233,7 +233,7 @@ public class ExecutionResultFactoryTest {
     assertFalse(result.hasNext());
     assertFalse(result.next());
     assertFalse(result.hasNext());
-    assertEquals(2, ((ColumnarDataResult) result).getTotalRowsFetched());
+    assertEquals(2, ((StreamingColumnarResult) result).getTotalRowsFetched());
     result.close();
     verify(databricksClient).getResultChunksData(STATEMENT_ID, 3, 1);
     verify(databricksClient).getResultChunksData(STATEMENT_ID, 4, 1);
