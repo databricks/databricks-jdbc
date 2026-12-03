@@ -692,8 +692,8 @@ public class DatabricksSdkClientTest {
   @EnumSource(
       value = MetadataOperationType.class,
       names = {"GET_PROCEDURES", "GET_PROCEDURE_COLUMNS"})
-  public void testApcSqlBasedMetadataUsesArrowBatch(
-      MetadataOperationType metadataOperationType) throws Exception {
+  public void testApcSqlBasedMetadataUsesArrowBatch(MetadataOperationType metadataOperationType)
+      throws Exception {
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
