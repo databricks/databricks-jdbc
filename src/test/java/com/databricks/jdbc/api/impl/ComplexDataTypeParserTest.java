@@ -1129,4 +1129,44 @@ public class ComplexDataTypeParserTest {
           DatabricksDriverErrorCode.UNSUPPORTED_OPERATION.getCode(), exception.getErrorCode());
     }
   }
+
+  @Test
+  void emptyStructChildrenDoNotForceTimeParsing() throws Exception {
+    assertEquals("[]", parser.parseJsonStringToDbArray("[]", "ARRAY<STRUCT<>>").toString());
+    assertEquals("[null]", parser.parseJsonStringToDbArray("[null]", "ARRAY<STRUCT<>>").toString());
+    assertEquals(
+        "{\"a\":null}",
+        parser.parseJsonStringToDbMap("{\"a\":null}", "MAP<STRING,STRUCT<>>").toString());
+    assertEquals(
+        "{\"a\":null}",
+        parser.formatComplexTypeString(
+            "[{\"key\":\"a\",\"value\":null}]", "MAP", "MAP<STRING,STRUCT<>>"));
+    assertEquals(
+        "{\"a\":1,\"e\":null}",
+        parser
+            .parseJsonStringToDbStruct("{\"a\":1,\"e\":null}", "STRUCT<a:INT,e:STRUCT<>>")
+            .toString());
+    assertEquals(
+        "{\"clock\":\"01:02:03.123456\",\"e\":null}",
+        parser
+            .parseJsonStringToDbStruct(
+                "{\"clock\":\"01:02:03.123456\",\"e\":null}", "STRUCT<clock:TIME(6),e:STRUCT<>>")
+            .toString());
+  }
+
+  @Test
+  void formatComplexTypeStringDeclaresNoCheckedException() {
+    assertEquals("[1]", parser.formatComplexTypeString("[1]", "ARRAY", "ARRAY<INT>"));
+  }
+
+  @Test
+  void quotedFieldNamesAndCommentsAreNotTimeLeaves() {
+    assertEquals(
+        "{\"a time, b\":1}",
+        parser.formatComplexTypeString("{\"a time, b\":1}", "STRUCT", "STRUCT<`a time, b`:INT>"));
+    assertEquals(
+        "{\"a\":\"09:15:00.123456\"}",
+        parser.formatComplexTypeString(
+            "{\"a\":\"09:15:00.123456\"}", "STRUCT", "STRUCT<a:TIME(6) COMMENT 'x'>"));
+  }
 }

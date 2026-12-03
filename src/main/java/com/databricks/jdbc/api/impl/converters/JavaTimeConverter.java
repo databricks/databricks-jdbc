@@ -28,9 +28,10 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Converts DATE and TIMESTAMP values, and ISO date or timestamp text in string columns, to the JDBC
- * 4.2 {@code java.time} types for {@code ResultSet.getObject(column, Class)}, and for nested values
- * read through a type map ({@code Array.getArray(Map)}, {@code Struct.getAttributes(Map)}).
+ * Converts DATE, TIMESTAMP and TIME values, and ISO date or timestamp text in string columns, to
+ * the JDBC 4.2 {@code java.time} types for {@code ResultSet.getObject(column, Class)}, and for
+ * nested values read through a type map ({@code Array.getArray(Map)}, {@code
+ * Struct.getAttributes(Map)}).
  *
  * <p>Databricks stores DATE and TIMESTAMP on the proleptic Gregorian calendar. {@code
  * java.sql.Date} and {@code java.sql.Timestamp} use the hybrid Julian/Gregorian calendar and have
@@ -47,6 +48,8 @@ import java.util.Map;
  *       session time zone, or in UTC if no zone is known.
  *   <li>{@link String}: the server's text for the value (JSON and Thrift columnar results).
  *   <li>{@link java.sql.Date} or {@link Timestamp}: a value that only exists as a legacy type.
+ *   <li>{@link java.time.LocalTime}, {@link java.sql.Time}, clock text or a nanosecond-of-day
+ *       count: a TIME value.
  * </ul>
  *
  * <p>Text is best effort: the server may already have lost precision or the era. TIMESTAMP text
@@ -66,7 +69,11 @@ import java.util.Map;
  * DATE          | exact              | atStartOfDay()        | error   | error
  * TIMESTAMP_NTZ | date part          | exact                 | error   | error
  * TIMESTAMP     | session-local date | session-local fields  | exact   | exact, UTC offset
+ * TIME          | error              | error                 | error   | error
  * </pre>
+ *
+ * <p>The only {@code java.time} type a TIME column converts to is {@link java.time.LocalTime},
+ * exactly.
  */
 public final class JavaTimeConverter {
 
@@ -104,7 +111,8 @@ public final class JavaTimeConverter {
   }
 
   /**
-   * Returns true if {@code type} is a {@code java.time} class handled by this converter.
+   * Returns true if {@code type} is a {@code java.time} class handled by this converter, other than
+   * {@code LocalTime}, which TIME columns convert to separately.
    *
    * @param type the class requested from {@code getObject}
    * @return true for {@link LocalDate}, {@link LocalDateTime}, {@link Instant} and {@link
@@ -119,13 +127,14 @@ public final class JavaTimeConverter {
 
   /**
    * Converts a DATE or TIMESTAMP value, or ISO date or timestamp text in a string column, to the
-   * requested {@code java.time} type.
+   * requested {@code java.time} type, and a TIME value to {@code LocalTime}.
    *
    * <p>String columns (as JDBC 4.2 allows) follow the rules of the type the text reads as: a date
    * alone as DATE, a date and time as TIMESTAMP_NTZ, and a date and time with an offset as
    * TIMESTAMP.
    *
-   * @param type the requested class, one of the types accepted by {@link #isJavaTimeType}
+   * @param type the requested class, a type accepted by {@link #isJavaTimeType}, or {@code
+   *     LocalTime} for TIME
    * @param columnSqlType the column type, as defined in {@link Types}
    * @param columnTypeName the column type name from the result set metadata, may be null
    * @param value the source value, see the class documentation
@@ -146,12 +155,19 @@ public final class JavaTimeConverter {
         throw TimeConverter.invalidValue(exception);
       }
     }
+    if (columnSqlType == Types.TIME) {
+      throw unsupported(
+          String.format(
+              "Cannot convert a TIME column to %s; the only java.time type a TIME column"
+                  + " converts to is java.time.LocalTime",
+              type.getName()));
+    }
     boolean isText = isCharacterType(columnSqlType);
     if (!isSupportedColumnType(columnSqlType)) {
       throw unsupported(
           String.format(
-              "Cannot convert a %s column to %s; only DATE, TIMESTAMP and string columns are"
-                  + " supported",
+              "Cannot convert a %s column to %s; only DATE, TIME (LocalTime only), TIMESTAMP and"
+                  + " string columns are supported",
               describeColumn(columnSqlType, columnTypeName), type.getName()));
     }
     if (columnSqlType == Types.TIMESTAMP
@@ -189,7 +205,7 @@ public final class JavaTimeConverter {
    * Returns true if values of the column type can be converted to {@code java.time} types.
    *
    * @param columnSqlType the column type, as defined in {@link Types}
-   * @return true for DATE, TIMESTAMP and string columns
+   * @return true for DATE, TIME (LocalTime only), TIMESTAMP and string columns
    */
   public static boolean isSupportedColumnType(int columnSqlType) {
     return columnSqlType == Types.DATE
@@ -208,10 +224,11 @@ public final class JavaTimeConverter {
   }
 
   /**
-   * Converts a DATE, TIMESTAMP or TIMESTAMP_NTZ value nested in an ARRAY, STRUCT or MAP to the
-   * requested {@code java.time} type.
+   * Converts a DATE, TIMESTAMP, TIMESTAMP_NTZ or TIME (LocalTime only) value nested in an ARRAY,
+   * STRUCT or MAP to the requested {@code java.time} type.
    *
-   * @param type the requested class, one of the types accepted by {@link #isJavaTimeType}
+   * @param type the requested class, a type accepted by {@link #isJavaTimeType}, or {@code
+   *     LocalTime} for TIME
    * @param typeName the nested value's type name, e.g. {@code DATE}
    * @param value the source value, see the class documentation
    * @return the converted value, or null if {@code value} is null
@@ -224,7 +241,7 @@ public final class JavaTimeConverter {
   }
 
   /**
-   * Returns true if {@code typeName} is DATE, TIMESTAMP or TIMESTAMP_NTZ.
+   * Returns true if {@code typeName} is DATE, TIMESTAMP, TIMESTAMP_NTZ or TIME.
    *
    * @param typeName a Databricks type name, may be null
    * @return true for the temporal types handled by this converter
@@ -260,17 +277,50 @@ public final class JavaTimeConverter {
    * @return the mapped {@code java.time} class, or null
    */
   public static Class<?> findJavaTimeMapping(Map<String, Class<?>> typeMap, String typeName) {
+    boolean isTime = com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType(typeName);
+    return findMapping(
+        typeMap,
+        typeName,
+        type -> isTime ? type == java.time.LocalTime.class : isJavaTimeType(type));
+  }
+
+  /**
+   * Returns true if a JDBC type map assigns a TIME type name a {@code java.time} class other than
+   * {@code LocalTime}, with the key matching of {@link #findJavaTimeMapping}. Such mappings read
+   * the default {@code java.sql.Time}, as they do for nested TIME values.
+   *
+   * @param typeMap a JDBC type map, may be null
+   * @param typeName the column type name, may be null
+   * @return true for a TIME type name mapped to another {@code java.time} class
+   */
+  public static boolean mapsTimeToOtherJavaTimeType(
+      Map<String, Class<?>> typeMap, String typeName) {
+    return com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType(typeName)
+        && findMapping(
+                typeMap,
+                typeName,
+                type ->
+                    type != java.time.LocalTime.class
+                        && type.getPackage() != null
+                        && "java.time".equals(type.getPackage().getName()))
+            != null;
+  }
+
+  /** Keys match trimmed and case-insensitively; {@code TIME} also matches any TIME type name. */
+  private static Class<?> findMapping(
+      Map<String, Class<?>> typeMap,
+      String typeName,
+      java.util.function.Predicate<Class<?>> accepts) {
     if (typeMap == null || typeName == null) {
       return null;
     }
     boolean isTime = com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType(typeName);
     for (Map.Entry<String, Class<?>> entry : typeMap.entrySet()) {
       if (entry.getKey() != null
+          && entry.getValue() != null
           && (entry.getKey().trim().equalsIgnoreCase(typeName.trim())
               || (isTime && entry.getKey().trim().equalsIgnoreCase("TIME")))
-          && (isTime
-              ? entry.getValue() == java.time.LocalTime.class
-              : isJavaTimeType(entry.getValue()))) {
+          && accepts.test(entry.getValue())) {
         return entry.getValue();
       }
     }

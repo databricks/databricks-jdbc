@@ -3,21 +3,33 @@ package com.databricks.jdbc.api.impl;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.databricks.jdbc.api.impl.converters.JavaTimeConverter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.common.util.DatabricksThriftUtil;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.exception.DatabricksParsingException;
+import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
+import java.sql.Time;
+import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
@@ -25,7 +37,9 @@ import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
@@ -157,8 +171,7 @@ class TimeResultConversionTest {
   @Test
   void seaInlineStringCanonicalizesTimeFractions() throws Exception {
     try (DatabricksResultSet result =
-        TimeRoundTwoRegressionTest.inlineResult(
-            "ARRAY<TIME(6)>", "[\"09:15:00.120000\"]", false, false)) {
+        TimeFixtures.inlineResult("ARRAY<TIME(6)>", "[\"09:15:00.120000\"]", false, false)) {
       assertTrue(result.next());
       assertEquals("[\"09:15:00.12\"]", result.getString(1));
       assertEquals("[\"09:15:00.12\"]", result.getString("clock"));
@@ -168,8 +181,7 @@ class TimeResultConversionTest {
   @Test
   void seaInlineStringRejectsMalformedTimeLeaves() throws Exception {
     try (DatabricksResultSet result =
-        TimeRoundTwoRegressionTest.inlineResult(
-            "ARRAY<TIME(6)>", "[\"not-a-clock\"]", false, false)) {
+        TimeFixtures.inlineResult("ARRAY<TIME(6)>", "[\"not-a-clock\"]", false, false)) {
       assertTrue(result.next());
       DatabricksParsingException exception =
           assertThrows(DatabricksParsingException.class, () -> result.getString(1));
@@ -177,5 +189,195 @@ class TimeResultConversionTest {
       assertEquals("RESULT_SET_ERROR", exception.getSQLState());
       assertEquals(1004, exception.getErrorCode());
     }
+  }
+
+  static Stream<Arguments> seaInlineNestedTimes() {
+    String map = "{\"a\":\"01:02:03.000001\",\"b\":\"01:02:03.0001\",\"c\":\"01:02:03.0002\"}";
+    List<String[]> rows =
+        Arrays.asList(
+            new String[] {
+              "ARRAY<TIME(6)>", "[\"01:02:03.123456\",null]", "[\"01:02:03.123456\",null]"
+            },
+            new String[] {
+              "MAP<TIME(6),INT>",
+              "{\"01:02:03.0001\":\"1\",\"01:02:03.0002\":\"2\"}",
+              "{\"01:02:03.0001\":1,\"01:02:03.0002\":2}"
+            },
+            new String[] {"ARRAY<MAP<STRING,TIME(6)>>", "[" + map + "]", null},
+            new String[] {"STRUCT<m:MAP<STRING,TIME(6)>>", "{\"m\":" + map + "}", null},
+            new String[] {"MAP<STRING,MAP<STRING,TIME(6)>>", "{\"m\":" + map + "}", null},
+            new String[] {
+              "STRUCT<a:STRUCT<b:ARRAY<MAP<STRING,TIME(6)>>>>",
+              "{\"a\":{\"b\":[" + map + "]}}",
+              null
+            });
+    List<Arguments> cases = new ArrayList<>();
+    for (String[] row : rows) {
+      for (boolean complex : new boolean[] {false, true}) {
+        cases.add(Arguments.of(row[0], row[1], row[2] == null ? row[1] : row[2], complex));
+      }
+    }
+    return cases.stream();
+  }
+
+  @ParameterizedTest
+  @MethodSource("seaInlineNestedTimes")
+  void seaInlineNestedTimeKeepsExactText(
+      String type, String json, String objectText, boolean complex) throws Exception {
+    try (DatabricksResultSet result = TimeFixtures.inlineResult(type, json, false, complex)) {
+      assertTrue(result.next());
+      assertEquals(json, result.getString(1), type);
+      assertEquals(objectText, result.getObject(1).toString(), type);
+    }
+    ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    Object typed;
+    if (type.startsWith("ARRAY")) {
+      typed = parser.parseJsonStringToDbArray(json, type);
+    } else if (type.startsWith("MAP")) {
+      typed = parser.parseJsonStringToDbMap(json, type);
+    } else {
+      typed = parser.parseJsonStringToDbStruct(json, type);
+    }
+    assertEquals(objectText, typed.toString(), type);
+  }
+
+  @Test
+  void seaInlineStringKeepsEmptyStructBesideTime() throws Exception {
+    String json = "{\"a\":{},\"t\":\"01:02:03\"}";
+    String metadata = "STRUCT<a:STRUCT<>,t:TIME(0)>";
+    assertEquals(
+        json, new ComplexDataTypeParser().formatComplexTypeString(json, "STRUCT", metadata));
+    try (DatabricksResultSet result = TimeFixtures.inlineResult(metadata, json, false, false)) {
+      assertTrue(result.next());
+      assertEquals(json, result.getString(1));
+    }
+  }
+
+  @Test
+  void explicitNullMapKeysKeepTimeValues() throws Exception {
+    DatabricksMap<String, Object> values =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbMap(
+                "[{\"key\":null,\"value\":\"09:15:00.123456\"}]", "MAP<STRING,TIME(6)>");
+    assertInstanceOf(Time.class, values.get("null"));
+    assertEquals("{\"null\":\"09:15:00.123456\"}", values.toString());
+  }
+
+  static Stream<Arguments> timeTypeMapTargets() {
+    List<Arguments> cases = new ArrayList<>();
+    List<Class<?>> javaTimeTargets =
+        Arrays.asList(
+            LocalTime.class,
+            LocalDate.class,
+            LocalDateTime.class,
+            Instant.class,
+            OffsetDateTime.class,
+            OffsetTime.class,
+            ZonedDateTime.class);
+    for (boolean complex : new boolean[] {false, true}) {
+      for (Class<?> target : Arrays.asList(Time.class, String.class)) {
+        cases.add(Arguments.of("TIME", target, complex));
+      }
+      for (Class<?> target : javaTimeTargets) {
+        cases.add(Arguments.of("TIME", target, complex));
+      }
+      for (String key : Arrays.asList("time", " TIME ")) {
+        for (Class<?> target : Arrays.asList(LocalTime.class, LocalDate.class, OffsetTime.class)) {
+          cases.add(Arguments.of(key, target, complex));
+        }
+      }
+    }
+    return cases.stream();
+  }
+
+  /**
+   * String and LocalTime map as requested; Time and every other java.time class get Time. Keys
+   * match java.time classes as in nested type maps: trimmed and case-insensitively.
+   */
+  @ParameterizedTest(name = "\"{0}\" -> {1} complex={2}")
+  @MethodSource("timeTypeMapTargets")
+  void timeTypeMapTargetsConvertValues(String key, Class<?> target, boolean complex)
+      throws Exception {
+    String clock = "09:15:00.123456";
+    Map<String, Class<?>> mapping = Collections.singletonMap(key, target);
+    try (DatabricksResultSet result = TimeFixtures.inlineResult("TIME(6)", clock, false, complex)) {
+      assertTrue(result.next());
+      Object mapped = result.getObject(1, mapping);
+      if (target == String.class) {
+        assertEquals(clock, mapped);
+      } else if (target == LocalTime.class) {
+        assertEquals(LocalTime.parse(clock), mapped);
+      } else {
+        assertInstanceOf(Time.class, mapped);
+        assertEquals(result.getTime(1), mapped);
+        assertEquals(123, Math.floorMod(((Time) mapped).getTime(), 1000L));
+      }
+      assertEquals(mapped, result.getObject("clock", mapping));
+      assertFalse(result.wasNull());
+    }
+    try (DatabricksResultSet result = TimeFixtures.inlineResult("TIME(6)", null, false, complex)) {
+      assertTrue(result.next());
+      assertNull(result.getObject(1, mapping));
+      assertTrue(result.wasNull());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      classes = {LocalDate.class, LocalDateTime.class, Instant.class, OffsetDateTime.class})
+  void unsupportedJavaTimeTypeMapTargetsKeepNestedTime(Class<?> target) throws Exception {
+    DatabricksArray array =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbArray("[\"01:02:03.123456\"]", "ARRAY<TIME(6)>");
+    DatabricksStruct struct =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbStruct("{\"t\":\"01:02:03.123456\"}", "STRUCT<t:TIME(6)>");
+    Map<String, Class<?>> mapping = Collections.singletonMap("TIME", target);
+    assertNull(JavaTimeConverter.findJavaTimeMapping(mapping, "TIME"));
+    assertNull(JavaTimeConverter.getJavaTimeMapping(mapping, "TIME(6)"));
+    assertSame(array.getArray(), array.getArray(mapping));
+    assertArrayEquals(struct.getAttributes(), struct.getAttributes(mapping));
+    assertEquals(
+        LocalTime.parse("01:02:03.123456"),
+        ((Object[]) array.getArray(Collections.singletonMap("TIME", LocalTime.class)))[0]);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void localTimeRequestsOnNonTimeColumnsKeepExistingBehavior(boolean strict) throws Exception {
+    try (DatabricksResultSet result =
+        TimeFixtures.inlineResult(
+            Arrays.asList(
+                TimeFixtures.column("ts", "TIMESTAMP"),
+                TimeFixtures.column("s", "STRING"),
+                TimeFixtures.column("i", "INT")),
+            Arrays.asList("2024-01-02 03:04:05.678", "09:15:00", "5"),
+            strict,
+            false)) {
+      assertTrue(result.next());
+      for (int column = 1; column <= 3; column++) {
+        final int index = column;
+        if (strict) {
+          DatabricksSQLException exception =
+              assertThrows(
+                  DatabricksSQLException.class, () -> result.getObject(index, LocalTime.class));
+          assertEquals(
+              DatabricksDriverErrorCode.UNSUPPORTED_OPERATION.name(), exception.getSQLState());
+          assertEquals(1005, exception.getErrorCode());
+        } else {
+          Object value = result.getObject(column, LocalTime.class);
+          assertEquals(result.getString(column), value);
+        }
+      }
+    }
+    assertNull(
+        JavaTimeConverter.findJavaTimeMapping(
+            Collections.singletonMap("TIMESTAMP", LocalTime.class), "TIMESTAMP"));
+    DatabricksStruct struct =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbStruct("{\"ts\":1704164645000000}", "STRUCT<ts:TIMESTAMP>");
+    assertInstanceOf(
+        Timestamp.class,
+        struct.getAttributes(Collections.singletonMap("TIMESTAMP", LocalTime.class))[0]);
   }
 }

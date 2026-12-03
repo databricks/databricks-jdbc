@@ -656,10 +656,24 @@ public class DatabricksTypeUtil {
       return "TIME(" + precision + ")";
     }
     if (typeText == null && field.getType() instanceof ArrowType.Time) {
-      int scale = ((ArrowType.Time) field.getType()).getUnit().ordinal() * 3;
-      return "TIME(" + scale + ")";
+      return "TIME(" + getTimeScale(((ArrowType.Time) field.getType()).getUnit()) + ")";
     }
     return typeText;
+  }
+
+  private static int getTimeScale(TimeUnit unit) {
+    switch (unit) {
+      case SECOND:
+        return 0;
+      case MILLISECOND:
+        return 3;
+      case MICROSECOND:
+        return 6;
+      case NANOSECOND:
+        return 9;
+      default:
+        throw new IllegalArgumentException("Unsupported TIME unit: " + unit);
+    }
   }
 
   public static TPrimitiveTypeEntry getTPrimitiveTypeOrDefault(TTypeDesc typeDesc) {

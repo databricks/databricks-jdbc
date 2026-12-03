@@ -12,6 +12,8 @@ import java.util.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -878,5 +880,37 @@ public class DatabricksMapTest {
         expected,
         result,
         "toString() should produce JSON-like output with string keys, nested struct with int field, and array of strings");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"put", "putAll", "entrySet", "replace", "compute"})
+  void replacingTimeValueWithEqualMillisecondsDropsExactText(String operation) throws Exception {
+    DatabricksMap<String, Object> map =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbMap(
+                "{\"a\":\"09:15:00.123456\",\"b\":\"09:15:00.123789\"}", "MAP<STRING,TIME(6)>");
+    assertEquals("{\"a\":\"09:15:00.123456\",\"b\":\"09:15:00.123789\"}", map.toString());
+    Time replacement = new Time(((Time) map.get("a")).getTime());
+    switch (operation) {
+      case "put":
+        map.put("a", replacement);
+        break;
+      case "putAll":
+        map.putAll(Collections.singletonMap("a", replacement));
+        break;
+      case "entrySet":
+        map.entrySet().iterator().next().setValue(replacement);
+        break;
+      case "replace":
+        map.replace("a", replacement);
+        break;
+      case "compute":
+        map.compute("a", (key, value) -> replacement);
+        break;
+      default:
+        fail("Unexpected operation: " + operation);
+    }
+    assertSame(replacement, map.get("a"));
+    assertEquals("{\"a\":\"09:15:00.123\",\"b\":\"09:15:00.123789\"}", map.toString());
   }
 }
