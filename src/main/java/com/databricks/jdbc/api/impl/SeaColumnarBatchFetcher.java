@@ -36,7 +36,8 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
   private final ResultManifest manifest;
   private final StatementId statementId;
   private final IDatabricksSession session;
-  private final TFetchResultsResp initialResponse;
+  // Cleared once handed off so the fetcher does not pin the first page's data.
+  private TFetchResultsResp initialResponse;
 
   private Long nextChunkIndex;
   private long nextRowOffset;
@@ -55,8 +56,11 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
     this.initialResponse = adaptPage(initialPage, 0, 0);
   }
 
+  /** Returns the adapted first page once; later calls return {@code null}. */
   TFetchResultsResp getInitialResponse() {
-    return initialResponse;
+    TFetchResultsResp response = initialResponse;
+    initialResponse = null;
+    return response;
   }
 
   @Override
@@ -77,6 +81,7 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
   @Override
   public void close() {
     closed = true;
+    initialResponse = null;
   }
 
   @Override
@@ -214,7 +219,8 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
       List<Integer> sourceValues = valuesOrEmpty(vector.getByteValues());
       List<Byte> values = new ArrayList<>(sourceValues.size());
       for (Integer value : sourceValues) {
-        values.add(value.byteValue());
+        // Null entries occupy masked-null slots; the null mask carries nullness.
+        values.add(value == null ? (byte) 0 : value.byteValue());
       }
       TByteColumn column = new TByteColumn().setValues(values);
       setNulls(column, nulls);
@@ -254,7 +260,7 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
       List<byte[]> sourceValues = valuesOrEmpty(vector.getBinaryValues());
       List<ByteBuffer> values = new ArrayList<>(sourceValues.size());
       for (byte[] value : sourceValues) {
-        values.add(ByteBuffer.wrap(value));
+        values.add(ByteBuffer.wrap(value == null ? new byte[0] : value));
       }
       TBinaryColumn column = new TBinaryColumn().setValues(values);
       setNulls(column, nulls);

@@ -2469,8 +2469,34 @@ public class DatabricksResultSetTest {
     assertTrue(resultSet.next());
     assertTrue(resultSet.isLast());
     assertFalse(resultSet.isAfterLast());
+    assertEquals(1, resultSet.getRow());
     assertFalse(resultSet.next());
     assertTrue(resultSet.isAfterLast());
+    assertFalse(resultSet.isLast());
+    assertEquals(0, resultSet.getRow());
+  }
+
+  @Test
+  void testEmptyColumnarDataResultIsNeverAfterLast() throws Exception {
+    ColumnarDataResult columnarResult = mock(ColumnarDataResult.class);
+    DatabricksResultSetMetaData metadata = mock(DatabricksResultSetMetaData.class);
+    when(columnarResult.next()).thenReturn(false);
+    when(columnarResult.getCurrentRow()).thenReturn(-1L);
+    lenient().when(columnarResult.hasNext()).thenReturn(false);
+    DatabricksResultSet resultSet =
+        new DatabricksResultSet(
+            new StatementStatus().setState(StatementState.SUCCEEDED),
+            STATEMENT_ID,
+            StatementType.QUERY,
+            null,
+            columnarResult,
+            metadata,
+            false);
+
+    assertFalse(resultSet.isAfterLast());
+    assertFalse(resultSet.next());
+    assertFalse(resultSet.isAfterLast());
+    assertFalse(resultSet.isLast());
   }
 
   @Test
