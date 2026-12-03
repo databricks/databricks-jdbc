@@ -441,15 +441,15 @@ public class JavaTimeConverterTest {
             "TIME(6)",
             "01:02:03.123456",
             LocalDateTime.class,
-            "Cannot convert a TIME column to java.time.LocalDateTime; TIME converts only to"
-                + " java.time.LocalTime"),
+            "Cannot convert a TIME column to java.time.LocalDateTime; the only java.time type a"
+                + " TIME column converts to is java.time.LocalTime"),
         Arguments.of(
             Types.TIME,
             "TIME(6)",
             LocalTime.of(1, 2, 3),
             Instant.class,
-            "Cannot convert a TIME column to java.time.Instant; TIME converts only to"
-                + " java.time.LocalTime"));
+            "Cannot convert a TIME column to java.time.Instant; the only java.time type a TIME"
+                + " column converts to is java.time.LocalTime"));
   }
 
   @ParameterizedTest

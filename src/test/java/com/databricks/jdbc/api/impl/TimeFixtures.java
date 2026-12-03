@@ -37,6 +37,7 @@ final class TimeFixtures {
             .setTypeName(DatabricksTypeUtil.getColumnInfoType(type));
     if (type.startsWith("ARRAY")) column.setTypeName(ColumnInfoTypeName.ARRAY);
     if (type.startsWith("MAP")) column.setTypeName(ColumnInfoTypeName.MAP);
+    if (type.startsWith("STRUCT")) column.setTypeName(ColumnInfoTypeName.STRUCT);
     return column;
   }
 
@@ -123,7 +124,7 @@ final class TimeFixtures {
       }
     }
     IExecutionResult execution = mock(IExecutionResult.class, CALLS_REAL_METHODS);
-    doReturn(true).when(execution).next();
+    doReturn(true, false).when(execution).next();
     doReturn(value).when(execution).getObject(0);
     return executionResult(column("clock", "TIMESTAMP"), execution, false);
   }

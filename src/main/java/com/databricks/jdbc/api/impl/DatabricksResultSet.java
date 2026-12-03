@@ -1655,8 +1655,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
    * <p>On a DATE, TIMESTAMP or string column, a {@code java.time} mapping (e.g. {@code
    * Map.of("DATE", LocalDate.class)}) returns the value as {@link #getObject(int, Class)} does, and
    * an unsupported one throws {@code UNSUPPORTED_OPERATION}, the same as the type maps of nested
-   * arrays and structs. For other mappings and columns, a failed conversion returns null and adds a
-   * warning.
+   * arrays and structs. On a TIME column, a {@link LocalTime} mapping returns the exact value;
+   * other {@code java.time} mappings return {@code java.sql.Time}, as {@link #getObject(int)} does.
+   * For other mappings and columns, a failed conversion returns null and adds a warning.
    */
   @Override
   public Object getObject(int columnIndex, Map<String, Class<?>> map) throws SQLException {

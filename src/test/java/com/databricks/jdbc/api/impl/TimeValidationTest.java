@@ -12,6 +12,7 @@ import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.sql.Time;
 import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -125,6 +126,23 @@ class TimeValidationTest {
       assertEquals("INVALID_STATE", exception.getSQLState());
       assertEquals(0, exception.getErrorCode());
       assertNotNull(exception.getCause());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void timeColumnRejectsOtherJavaTimeTypes(boolean strict) throws Exception {
+    try (DatabricksResultSet result =
+        TimeFixtures.inlineResult("TIME(6)", "01:02:03.123456", strict, false)) {
+      assertTrue(result.next());
+      DatabricksSQLException exception =
+          assertThrows(DatabricksSQLException.class, () -> result.getObject(1, LocalDate.class));
+      assertEquals(
+          "Cannot convert a TIME column to java.time.LocalDate; the only java.time type a TIME"
+              + " column converts to is java.time.LocalTime",
+          exception.getMessage());
+      assertEquals(DatabricksDriverErrorCode.UNSUPPORTED_OPERATION.name(), exception.getSQLState());
+      assertEquals(1005, exception.getErrorCode());
     }
   }
 

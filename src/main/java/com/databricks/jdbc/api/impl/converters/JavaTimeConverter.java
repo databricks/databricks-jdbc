@@ -72,7 +72,8 @@ import java.util.Map;
  * TIME          | error              | error                 | error   | error
  * </pre>
  *
- * <p>TIME converts only to {@link java.time.LocalTime}, exactly.
+ * <p>The only {@code java.time} type a TIME column converts to is {@link java.time.LocalTime},
+ * exactly.
  */
 public final class JavaTimeConverter {
 
@@ -110,7 +111,8 @@ public final class JavaTimeConverter {
   }
 
   /**
-   * Returns true if {@code type} is a {@code java.time} class handled by this converter.
+   * Returns true if {@code type} is a {@code java.time} class handled by this converter, other than
+   * {@code LocalTime}, which TIME columns convert to separately.
    *
    * @param type the class requested from {@code getObject}
    * @return true for {@link LocalDate}, {@link LocalDateTime}, {@link Instant} and {@link
@@ -156,7 +158,8 @@ public final class JavaTimeConverter {
     if (columnSqlType == Types.TIME) {
       throw unsupported(
           String.format(
-              "Cannot convert a TIME column to %s; TIME converts only to java.time.LocalTime",
+              "Cannot convert a TIME column to %s; the only java.time type a TIME column"
+                  + " converts to is java.time.LocalTime",
               type.getName()));
     }
     boolean isText = isCharacterType(columnSqlType);

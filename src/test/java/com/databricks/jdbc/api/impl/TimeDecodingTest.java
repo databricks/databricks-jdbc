@@ -218,27 +218,41 @@ class TimeDecodingTest {
         "{\"at\":\"09:15:00.123456\",\"inner\":{\"at\":\"23:59:59.999999\"}}", struct.toString());
   }
 
-  @Test
-  void mutatedContainersDoNotReuseOriginalTime() throws Exception {
+  static Stream<Arguments> containerMutations() {
+    return Stream.of(
+        Arguments.of(Time.valueOf("12:34:56"), "12:34:56"),
+        Arguments.of("not a time", "not a time"));
+  }
+
+  /**
+   * Containers render their current values, not the parsed TIME text. A Time replacement is applied
+   * to the struct in place, through the Time that getAttributes() returns.
+   */
+  @ParameterizedTest
+  @MethodSource("containerMutations")
+  void mutatedContainersRenderTheirCurrentValues(Object replacement, String text) throws Exception {
     ComplexDataTypeParser parser = new ComplexDataTypeParser();
+    Map<String, Class<?>> localTimes = Collections.singletonMap("TIME", LocalTime.class);
     DatabricksArray array =
         parser.parseJsonStringToDbArray("[\"09:15:00.123456\"]", "ARRAY<TIME(6)>");
-    ((Object[]) array.getArray())[0] = Time.valueOf("12:34:56");
-    assertEquals("[\"12:34:56\"]", array.toString());
-    assertEquals(
-        LocalTime.parse("12:34:56"),
-        ((Object[]) array.getArray(Collections.singletonMap("TIME", LocalTime.class)))[0]);
+    ((Object[]) array.getArray())[0] = replacement;
+    assertEquals("[\"" + text + "\"]", array.toString());
     DatabricksStruct struct =
         parser.parseJsonStringToDbStruct("{\"at\":\"09:15:00.123456\"}", "STRUCT<at:TIME(6)>");
-    ((Time) struct.getAttributes()[0]).setTime(Time.valueOf("12:34:56").getTime());
-    assertEquals("{\"at\":\"12:34:56\"}", struct.toString());
-    assertEquals(
-        LocalTime.parse("12:34:56"),
-        struct.getAttributes(Collections.singletonMap("TIME", LocalTime.class))[0]);
+    if (replacement instanceof Time) {
+      ((Time) struct.getAttributes()[0]).setTime(((Time) replacement).getTime());
+    } else {
+      struct.getAttributes()[0] = replacement;
+    }
+    assertEquals("{\"at\":\"" + text + "\"}", struct.toString());
     DatabricksMap<String, Object> map =
         parser.parseJsonStringToDbMap("{\"a\":\"09:15:00.123456\"}", "MAP<STRING,TIME(6)>");
-    map.put("a", Time.valueOf("12:34:56"));
-    assertEquals("{\"a\":\"12:34:56\"}", map.toString());
+    map.put("a", replacement);
+    assertEquals("{\"a\":\"" + text + "\"}", map.toString());
+    if (replacement instanceof Time) {
+      assertEquals(LocalTime.parse(text), ((Object[]) array.getArray(localTimes))[0]);
+      assertEquals(LocalTime.parse(text), struct.getAttributes(localTimes)[0]);
+    }
   }
 
   @Test
@@ -319,11 +333,11 @@ class TimeDecodingTest {
 
   /**
    * getTime(column, UTC Calendar) returns the value's clock as milliseconds on 1970-01-01, in JVM
-   * zones ahead of, at and behind UTC. "text" rows are SEA JSON values; "arrow" rows are TIMESTAMP
-   * values sent in a UTC session. A value with milliseconds whose time of day is earlier than the
-   * JVM zone's UTC offset on 1970-01-01 is right when dated after 1970-01-01. Earlier values with
-   * milliseconds, which fall before the epoch when read in the JVM zone (such as 1970-01-01
-   * 00:30:00.123456 in Asia/Tokyo), are still one second early in {@code
+   * zones ahead of, at and behind UTC. "text" rows are values without an offset; "arrow" rows are
+   * TIMESTAMP values sent in a UTC session. A value with milliseconds whose time of day in the JVM
+   * zone is earlier than that zone's UTC offset on 1970-01-01 is right when dated after 1970-01-01.
+   * Earlier values with milliseconds, which fall before the epoch when read in the JVM zone (such
+   * as 1970-01-01 00:30:00.123456 in Asia/Tokyo), are still one second early in {@code
    * TimestampConverter.toTime}; their rows expect that.
    */
   static Stream<Arguments> calendarTimes() {
@@ -356,7 +370,7 @@ class TimeDecodingTest {
       {"Asia/Tokyo", "1970-01-02 00:30:00.123", "0"},
       {"Asia/Tokyo", "2024-01-02 01:02:03.123", "0"},
       {"Asia/Tokyo", "2024-01-02 12:00:00.250", "0"},
-      // UTC-10:40 on 1970-01-01, so its clocks were never early.
+      // UTC-10:40 on 1970-01-01, so values after 1970 are never early there.
       {"Pacific/Kiritimati", "2024-01-02 01:02:03.123", "0"}
     };
     for (String[] row : boundaries) {
@@ -396,24 +410,6 @@ class TimeDecodingTest {
     } finally {
       TimeZone.setDefault(original);
     }
-  }
-
-  @Test
-  void mutatedContainersRenderReplacedNonTimeValues() throws Exception {
-    ComplexDataTypeParser parser = new ComplexDataTypeParser();
-    DatabricksArray array =
-        parser.parseJsonStringToDbArray("[\"01:02:03.123456\"]", "ARRAY<TIME(6)>");
-    ((Object[]) array.getArray())[0] = "not a time";
-    assertEquals("[\"not a time\"]", array.toString());
-    DatabricksStruct struct =
-        parser.parseJsonStringToDbStruct(
-            "{\"clock\":\"01:02:03.123456\"}", "STRUCT<clock:TIME(6)>");
-    struct.getAttributes()[0] = "not a time";
-    assertEquals("{\"clock\":\"not a time\"}", struct.toString());
-    DatabricksMap<String, Object> map =
-        parser.parseJsonStringToDbMap("{\"a\":\"01:02:03.123456\"}", "MAP<STRING,TIME(6)>");
-    map.put("a", "not a time");
-    assertEquals("{\"a\":\"not a time\"}", map.toString());
   }
 
   @Test
