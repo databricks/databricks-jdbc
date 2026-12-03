@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -260,7 +261,7 @@ public class DatabricksThriftServiceClientTest {
     lenient().when(connectionContext.isCloudFetchEnabled()).thenReturn(true);
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(statement);
-    when(parentStatement.getMaxRows()).thenReturn(10);
+    when(parentStatement.getLargeMaxRows()).thenReturn(10L);
     when(statement.getQueryTimeout()).thenReturn(15);
     DatabricksThriftServiceClient client =
         new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
@@ -345,7 +346,7 @@ public class DatabricksThriftServiceClientTest {
         new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(statement);
-    when(parentStatement.getMaxRows()).thenReturn(10);
+    when(parentStatement.getLargeMaxRows()).thenReturn(10L);
     when(statement.getQueryTimeout()).thenReturn(10);
     client.setServerProtocolVersion(protocolVersion);
 
@@ -426,7 +427,7 @@ public class DatabricksThriftServiceClientTest {
         new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(statement);
-    when(parentStatement.getMaxRows()).thenReturn(10);
+    when(parentStatement.getLargeMaxRows()).thenReturn(10L);
     when(statement.getQueryTimeout()).thenReturn(10);
     TSparkArrowTypes arrowNativeTypes =
         new TSparkArrowTypes()
@@ -469,7 +470,7 @@ public class DatabricksThriftServiceClientTest {
         new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(statement);
-    when(parentStatement.getMaxRows()).thenReturn(10);
+    when(parentStatement.getLargeMaxRows()).thenReturn(10L);
     when(statement.getQueryTimeout()).thenReturn(10);
     TSparkArrowTypes arrowNativeTypes =
         new TSparkArrowTypes()
@@ -512,7 +513,7 @@ public class DatabricksThriftServiceClientTest {
         new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(statement);
-    when(parentStatement.getMaxRows()).thenReturn(10);
+    when(parentStatement.getLargeMaxRows()).thenReturn(10L);
     when(statement.getQueryTimeout()).thenReturn(20);
     TSparkArrowTypes arrowNativeTypes =
         new TSparkArrowTypes()
@@ -951,7 +952,7 @@ public class DatabricksThriftServiceClientTest {
         new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(null);
-    when(parentStatement.getMaxRows()).thenReturn(0);
+    when(parentStatement.getLargeMaxRows()).thenReturn(0L);
 
     when(thriftAccessor.execute(
             any(TExecuteStatementReq.class),
@@ -976,6 +977,51 @@ public class DatabricksThriftServiceClientTest {
     TExecuteStatementReq request = requestCaptor.getValue();
     assertEquals(0, request.getQueryTimeout());
     assertFalse(request.isSetResultRowLimit());
+  }
+
+  // Thrift accepts resultRowLimit up to 2147483646; above that it is enforced client-side only.
+  @ParameterizedTest(name = "largeMaxRows={0}, sent={1}")
+  @CsvSource({
+    "0, false",
+    "500, true",
+    "2147483646, true",
+    "2147483647, false",
+    "4294967796, false"
+  })
+  void testExecuteSetsResultRowLimitFromLargeMaxRows(long largeMaxRows, boolean sent)
+      throws SQLException {
+    when(connectionContext.shouldEnableArrow()).thenReturn(true);
+    DatabricksThriftServiceClient client =
+        new DatabricksThriftServiceClient(thriftAccessor, connectionContext);
+    when(session.getSessionInfo()).thenReturn(SESSION_INFO);
+    when(parentStatement.getStatement()).thenReturn(null);
+    when(parentStatement.getLargeMaxRows()).thenReturn(largeMaxRows);
+
+    when(thriftAccessor.execute(
+            any(TExecuteStatementReq.class),
+            eq(parentStatement),
+            eq(session),
+            eq(StatementType.SQL)))
+        .thenReturn(resultSet);
+
+    client.executeStatement(
+        TEST_STRING,
+        CLUSTER_COMPUTE,
+        Collections.emptyMap(),
+        StatementType.SQL,
+        session,
+        parentStatement,
+        null);
+
+    ArgumentCaptor<TExecuteStatementReq> requestCaptor =
+        ArgumentCaptor.forClass(TExecuteStatementReq.class);
+    verify(thriftAccessor)
+        .execute(requestCaptor.capture(), eq(parentStatement), eq(session), eq(StatementType.SQL));
+    TExecuteStatementReq request = requestCaptor.getValue();
+    assertEquals(sent, request.isSetResultRowLimit());
+    if (sent) {
+      assertEquals(largeMaxRows, request.getResultRowLimit());
+    }
   }
 
   @Test
@@ -1237,7 +1283,7 @@ public class DatabricksThriftServiceClientTest {
     assertEquals(1, parameter.getOrdinal());
     when(session.getSessionInfo()).thenReturn(SESSION_INFO);
     when(parentStatement.getStatement()).thenReturn(statement);
-    when(parentStatement.getMaxRows()).thenReturn(10);
+    when(parentStatement.getLargeMaxRows()).thenReturn(10L);
     when(statement.getQueryTimeout()).thenReturn(15);
     client.setServerProtocolVersion(TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V9);
     BatchParameterSet parameterSet = BatchParameterSet.from(metadata.getParameterBindings());

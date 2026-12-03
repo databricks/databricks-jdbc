@@ -69,6 +69,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(DatabricksSdkClient.class);
   private static final String SYNC_TIMEOUT_VALUE = "10s";
   private static final String ASYNC_TIMEOUT_VALUE = "0s";
+  // Largest row_limit the server accepts; larger limits are enforced client-side only.
+  private static final long MAX_SERVER_ROW_LIMIT = Integer.MAX_VALUE;
   private static final String FAST_SESSION_EXECUTION_MODE = "FAST";
   private static final String APC_LOG_LABEL = "all-purpose cluster";
   private static final String REALTIME_SESSION_HEADER = "x-databricks-rt-session";
@@ -1035,7 +1037,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       disposition = Disposition.INLINE;
     }
     long maxRows =
-        (parentStatement == null) ? DEFAULT_RESULT_ROW_LIMIT : parentStatement.getMaxRows();
+        (parentStatement == null) ? DEFAULT_RESULT_ROW_LIMIT : parentStatement.getLargeMaxRows();
     CompressionCodec compressionCodec = session.getCompressionCodec();
     if (isApc || format.equals(Format.JSON_ARRAY)) {
       LOGGER.debug("Results are inline, skipping compression.");
@@ -1068,8 +1070,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
       }
       request.setOnWaitTimeout(ExecuteStatementRequestOnWaitTimeout.CONTINUE);
     }
-    if (maxRows > 0) {
+    // DatabricksResultSet.next() enforces the full limit client-side either way.
+    if (maxRows > 0 && maxRows <= MAX_SERVER_ROW_LIMIT) {
       request.setRowLimit(maxRows);
+    } else if (maxRows > MAX_SERVER_ROW_LIMIT) {
+      LOGGER.debug("maxRows {} exceeds the server row limit; enforcing it client-side", maxRows);
     }
     return request;
   }
