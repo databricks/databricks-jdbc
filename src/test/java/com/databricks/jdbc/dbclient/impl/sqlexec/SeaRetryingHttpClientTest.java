@@ -69,6 +69,28 @@ class SeaRetryingHttpClientTest {
     assertEquals(523, assertInstanceOf(DatabricksError.class, thrown.getCause()).getStatusCode());
   }
 
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("com.databricks.jdbc.dbclient.impl.TlsFailureCases#cases")
+  void tlsFailuresAreRetriedOnlyWhenThePeerClosedTheConnection(
+      String name, boolean idempotent, IOException error, boolean retried) throws Exception {
+    transport.failWith(error);
+    SeaRetryingHttpClient.SqlRequest request = idempotent ? statusRequest() : executeRequest();
+
+    if (retried) {
+      assertEquals(200, client().execute(request).getStatusCode(), name);
+    } else {
+      Exception thrown = assertThrows(Exception.class, () -> client().execute(request), name);
+      Throwable cause = thrown;
+      while (cause != null && cause != error) {
+        cause = cause.getCause();
+      }
+      assertEquals(error, cause, name + ": the TLS error is not in " + thrown);
+    }
+
+    assertEquals(retried ? 2 : 1, transport.calls(), name);
+    assertEquals(retried ? 1 : 0, sleeps.size(), name + " sleeps " + sleeps);
+  }
+
   @Test
   void idempotentRequestsStillRetryConnectFailures() throws Exception {
     transport.failWith(new ConnectException("Connection refused"));
@@ -99,6 +121,14 @@ class SeaRetryingHttpClientTest {
         SqlRequestType.GET_STATEMENT_STATUS,
         Request.GET,
         "https://sample-host.18.azuredatabricks.net/api/2.0/sql/statements/stmt/status");
+  }
+
+  private static SeaRetryingHttpClient.SqlRequest executeRequest() {
+    return new SeaRetryingHttpClient.SqlRequest(
+        SqlRequestType.EXECUTE_STATEMENT,
+        Request.POST,
+        "https://sample-host.18.azuredatabricks.net/api/2.0/sql/statements/",
+        "{\"statement\":\"INSERT INTO t VALUES (1)\"}");
   }
 
   /** Transport that fails the first call and then succeeds, counting every call. */

@@ -25,6 +25,7 @@ import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.IDatabricksComputeResource;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.Warehouse;
+import com.databricks.jdbc.dbclient.impl.PlaintextHttpServer;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.retry.SqlRequestType;
 import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
@@ -52,6 +53,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -471,6 +473,36 @@ class SeaSqlRetryFixtureTest {
 
     // About 2.2 s of 503 waits do not count against the 2 s rate-limit budget.
     assertEquals(4, requests(CREATE_SESSION));
+  }
+
+  @Test
+  void tlsToAPlaintextPortFailsOnTheFirstAttempt() throws Exception {
+    try (PlaintextHttpServer plaintext = new PlaintextHttpServer()) {
+      config =
+          new DatabricksConfig()
+              .setHost(plaintext.httpsBaseUrl())
+              .setAuthType("pat")
+              .setToken("token")
+              .setHttpClient(
+                  recording(new CommonsHttpClient.Builder().withTimeoutSeconds(30).build()));
+
+      DatabricksSQLException error =
+          assertThrows(
+              DatabricksSQLException.class,
+              () -> client("").checkStatementAlive(StatementId.deserialize("stmt")));
+
+      assertTrue(sleeps.isEmpty(), "sleeps " + sleeps);
+      // The status poll is sent once. The SDK's own OIDC discovery request also reaches the port;
+      // each send is one connection, so nothing below the policy re-sent either.
+      assertEquals(
+          1, sent.stream().filter(r -> r instanceof SeaRetryingHttpClient.SqlRequest).count());
+      assertEquals(sent.size(), plaintext.connections());
+      Throwable cause = error;
+      while (cause != null && !(cause instanceof SSLException)) {
+        cause = cause.getCause();
+      }
+      assertInstanceOf(SSLException.class, cause, "no SSLException in " + error);
+    }
   }
 
   @Test

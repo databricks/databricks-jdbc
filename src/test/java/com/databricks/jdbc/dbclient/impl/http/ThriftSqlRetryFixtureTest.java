@@ -8,6 +8,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,6 +18,7 @@ import static org.mockito.Mockito.when;
 
 import com.databricks.jdbc.api.impl.DatabricksConnectionContextFactory;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.dbclient.impl.PlaintextHttpServer;
 import com.databricks.jdbc.dbclient.impl.thrift.DatabricksHttpTTransport;
 import com.databricks.jdbc.exception.DatabricksHttpException;
 import com.databricks.jdbc.exception.DatabricksRetryHandlerException;
@@ -46,21 +48,27 @@ import com.databricks.sdk.core.DatabricksConfig;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.http.Fault;
+import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ServerSocket;
 import java.nio.ByteBuffer;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLException;
+import org.apache.http.HttpRequestInterceptor;
+import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
-import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.thrift.TBase;
 import org.apache.thrift.protocol.TBinaryProtocol;
@@ -71,7 +79,10 @@ import org.apache.thrift.transport.TTransportException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Thrift calls through the production retry handler wiring against a local HTTP server. */
@@ -79,6 +90,10 @@ class ThriftSqlRetryFixtureTest {
   private static final String PATH = "/cliservice";
 
   private final List<Long> sleeps = new ArrayList<>();
+  // Transport failures thrown before a send reaches the server, one per attempt, in order.
+  private final Deque<IOException> injectedFailures = new ArrayDeque<>();
+  private final AtomicInteger sendAttempts = new AtomicInteger();
+  private int socketTimeoutMillis;
   private boolean realSleeps;
   private boolean interruptSleeps;
   private WireMockServer server;
@@ -122,9 +137,24 @@ class ThriftSqlRetryFixtureTest {
             }
           }
         };
-    CloseableHttpClient client =
-        HttpClientBuilder.create().setRetryHandler(handler).addInterceptorFirst(handler).build();
-    return new DatabricksHttpClient(client, null);
+    HttpClientBuilder builder =
+        HttpClientBuilder.create()
+            .setRetryHandler(handler)
+            .addInterceptorFirst(handler)
+            .addInterceptorLast(
+                (HttpRequestInterceptor)
+                    (request, httpContext) -> {
+                      sendAttempts.incrementAndGet();
+                      IOException failure = injectedFailures.poll();
+                      if (failure != null) {
+                        throw failure;
+                      }
+                    });
+    if (socketTimeoutMillis > 0) {
+      builder.setDefaultRequestConfig(
+          RequestConfig.custom().setSocketTimeout(socketTimeoutMillis).build());
+    }
+    return new DatabricksHttpClient(builder.build(), null);
   }
 
   /** The handler builds its policy once, so a re-stubbed context needs a new client. */
@@ -665,5 +695,67 @@ class ThriftSqlRetryFixtureTest {
 
     assertEquals(1, requestCount());
     assertEquals(Collections.emptyList(), sleeps);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("com.databricks.jdbc.dbclient.impl.TlsFailureCases#cases")
+  void tlsFailuresAreRetriedOnlyWhenThePeerClosedTheConnection(
+      String name, boolean idempotent, IOException error, boolean retried) throws Exception {
+    injectedFailures.add(error);
+    server.stubFor(
+        post(urlEqualTo(PATH)).willReturn(idempotent ? statusReply() : executeStatementReply()));
+    Executable call =
+        idempotent
+            ? () -> thriftClient().GetOperationStatus(statusRequest())
+            : () -> thriftClient().ExecuteStatement(executeRequest());
+
+    if (retried) {
+      assertDoesNotThrow(call, name);
+    } else {
+      assertThrows(TTransportException.class, call, name);
+    }
+
+    assertEquals(retried ? 2 : 1, sendAttempts.get(), name);
+    assertEquals(retried ? 1 : 0, requestCount(), name);
+    assertEquals(retried ? 1 : 0, sleeps.size(), name + " sleeps " + sleeps);
+  }
+
+  @Test
+  void tlsToAPlaintextPortFailsOnTheFirstAttempt() throws Exception {
+    try (PlaintextHttpServer plaintext = new PlaintextHttpServer()) {
+      TTransportException error =
+          assertThrows(
+              TTransportException.class,
+              () ->
+                  thriftClient(plaintext.httpsBaseUrl() + PATH).OpenSession(new TOpenSessionReq()));
+
+      assertEquals(1, plaintext.connections());
+      assertEquals(1, sendAttempts.get());
+      assertEquals(Collections.emptyList(), sleeps);
+      // The transport reports the TLS error in its message rather than as a cause.
+      assertTrue(
+          error.getMessage().contains(SSLException.class.getName()), "no TLS error in " + error);
+    }
+  }
+
+  // socket timeout in milliseconds, requests sent
+  @ParameterizedTest(name = "socketTimeout {0} ms -> {1} request(s)")
+  @CsvSource({"2500, 1", "300, 2"})
+  void readTimeoutTimeCountsTowardTheUnavailableBudget(int socketTimeout, int expectedRequests)
+      throws Exception {
+    socketTimeoutMillis = socketTimeout;
+    when(context.getTemporarilyUnavailableRetryTimeout()).thenReturn(4);
+    rebuildHttpClient();
+    respondInOrder(openSessionReply().withFixedDelay(3_000), openSessionReply());
+
+    // A 2.5 s read timeout plus a wait of at least 2.1 s exceeds the 4 s budget; 0.3 s does not.
+    Executable openSession = () -> thriftClient().OpenSession(new TOpenSessionReq());
+    if (expectedRequests == 1) {
+      assertThrows(TTransportException.class, openSession);
+    } else {
+      assertDoesNotThrow(openSession);
+    }
+
+    assertEquals(expectedRequests, requestCount());
   }
 }

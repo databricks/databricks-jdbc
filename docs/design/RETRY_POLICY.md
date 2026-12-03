@@ -43,19 +43,27 @@ cleanup budget.
 |---|---|---|
 | HTTP status | every status >= 400 except 400, 401, 403, 404, 405, 409–416 | 429; 503 only with a valid `Retry-After` |
 | Network error | connect, timeout and other request I/O errors | connect failures only (the request never reached the server) |
-| Never | certificate verification and other permanent TLS handshake failures, unknown host, interrupted or aborted I/O | same |
+| Never | certificate verification failures and other TLS errors the server did not cause by closing the connection, unknown host, interrupted or aborted I/O | same |
 
 Connect failures are `ConnectException`, `NoRouteToHostException`, `PortUnreachableException`,
 Apache `ConnectTimeoutException` (including pool lease timeouts), an `SSLHandshakeException`
-where the server closed the connection ("Remote host terminated the handshake", or an
-`EOFException` cause), and an `UnknownHostException` whose message reports a temporary resolver
-failure ("Temporary failure in name resolution", "try again"). Any other `UnknownHostException`
-is permanent, including the JDK negative-cache form that carries only the host name and musl's
-"Name does not resolve". Any other `SSLHandshakeException`, such as a fatal `handshake_failure`
-or `protocol_version` alert or "No appropriate protocol", is a client configuration error and
-fails at once, as it did on Thrift on main; main's SDK instead retried it for idempotent SEA
-requests. Certificate failures are any cause that is a `CertificateException`,
+where the server closed the connection ("Remote host terminated the handshake", "Remote host
+closed connection during handshake", or an `EOFException` cause), and an `UnknownHostException`
+whose message reports a temporary resolver failure ("Temporary failure in name resolution", "try
+again"). Any other `UnknownHostException` is permanent, including the JDK negative-cache form
+that carries only the host name and musl's "Name does not resolve". Certificate failures are any
+cause that is a `CertificateException`,
 `CertPathValidatorException`, `CertPathBuilderException` or `SSLPeerUnverifiedException`.
+
+Any other `SSLException` in the cause chain fails at once unless the server closed the
+connection. Permanent examples are a fatal `handshake_failure` or `protocol_version` alert, "No
+appropriate protocol", "Unsupported or unrecognized SSL message" (TLS to a plaintext port or
+proxy) and "bad record MAC"; Thrift on main failed at once too, while main's SDK retried them for
+idempotent SEA requests. The server closed the connection when the message is a handshake marker
+above, "Connection reset" or "Broken pipe", or the cause is an `EOFException` or
+`SocketException`. Idempotent requests retry such a failure like any other I/O error.
+Non-idempotent requests retry only the handshake connect failure above (a handshake marker or an
+`EOFException` cause), not a TLS reset.
 
 A valid `Retry-After` is one that parses as delta seconds or an HTTP-date. An empty or malformed
 header counts as absent.
@@ -65,9 +73,11 @@ header counts as absent.
 The wait before retry *n* is `Retry-After` (seconds or HTTP-date) clamped to [1 s, 60 s], or
 `1 s * 2^n` capped at 60 s, plus 5–25% jitter (at least 50 ms). Each failure class has its own
 budget. A class is charged the duration of the attempts that failed with it and the waits after
-them. Main also kept one accumulator per class, but charged it only the waits. A retry happens
-only if the class's charged time plus the next wait fits its budget, so a 429 after long 503
-waits still has its full 120 s:
+them. Main also kept one accumulator per class, but charged it only the waits. So with the
+default `socketTimeout` (900 s), equal to the 900 s `TemporarilyUnavailableRetryTimeout`, a
+request whose read times out at that limit is not retried; a lower `socketTimeout` leaves room
+for retries. A retry happens only if the class's charged time plus the next wait fits its budget,
+so a 429 after long 503 waits still has its full 120 s:
 
 | Failure class | Budget | Retry count limit |
 |---|---|---|

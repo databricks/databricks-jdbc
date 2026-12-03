@@ -251,7 +251,37 @@ class SqlRetryPolicyTest {
         Arguments.of(
             new NoHttpResponseException("The target server failed to respond"), true, false),
         Arguments.of(new SocketException("Connection reset"), true, false),
+        // A reset or closed connection under TLS is retried like other request I/O errors.
         Arguments.of(new SSLException("Connection reset"), true, false),
+        Arguments.of(new SSLException("Broken pipe"), true, false),
+        // A handshake reset is retried like a TLS reset, not as a connect failure.
+        Arguments.of(
+            withCause(
+                new SSLHandshakeException("Connection reset"),
+                new SocketException("Connection reset")),
+            true,
+            false),
+        Arguments.of(new SSLException("Remote host terminated the handshake"), true, false),
+        Arguments.of(
+            withCause(
+                new SSLException("Connection reset"), new SocketException("Connection reset")),
+            true,
+            false),
+        Arguments.of(
+            withCause(new SSLException("write failed"), new SocketException("Broken pipe")),
+            true,
+            false),
+        Arguments.of(
+            withCause(new SSLException("read failed"), new EOFException("SSL peer shut down")),
+            true,
+            false),
+        // Any other TLS error is permanent, e.g. TLS to a plaintext port or a corrupted record.
+        Arguments.of(new SSLException("Unsupported or unrecognized SSL message"), false, false),
+        Arguments.of(new SSLException("bad record MAC"), false, false),
+        Arguments.of(
+            withCause(new IOException("request failed"), new SSLException("bad record MAC")),
+            false,
+            false),
         Arguments.of(new IOException("stream closed"), true, false),
         // Certificate verification failures never recover.
         Arguments.of(
@@ -487,6 +517,26 @@ class SqlRetryPolicyTest {
     advance(4_000); // the first attempt itself took 4 s
     assertEquals(STOP, policy.delayAfterStatus(attempts, 502, null));
     assertEquals(0, attempts.retries());
+  }
+
+  // read timeout as a share of the default socketTimeout, whether it is retried
+  @ParameterizedTest(name = "read times out after {0}% of socketTimeout")
+  @CsvSource({"100, false", "50, true"})
+  void readTimeoutIsRetriedOnlyWhenItsAttemptLeavesRoomInTheDefaultBudget(
+      int percent, boolean retried) throws Exception {
+    IDatabricksConnectionContext defaults =
+        DatabricksConnectionContextFactory.create(WAREHOUSE_JDBC_URL, new Properties());
+    int budgetSeconds = defaults.getTemporarilyUnavailableRetryTimeout();
+    assertEquals(900, defaults.getSocketTimeout());
+    assertEquals(defaults.getSocketTimeout(), budgetSeconds);
+
+    SqlRetryPolicy policy = policy(true, true, 120, budgetSeconds, 300, Collections.emptySet());
+    SqlRetryPolicy.Attempts attempts = policy.start(GET_OPERATION_STATUS);
+    advance(defaults.getSocketTimeout() * 10L * percent);
+    long delay = policy.delayAfterException(attempts, new SocketTimeoutException("Read timed out"));
+
+    assertEquals(retried, delay != STOP, "delay " + delay);
+    assertEquals(retried ? 1 : 0, attempts.retries());
   }
 
   @Test

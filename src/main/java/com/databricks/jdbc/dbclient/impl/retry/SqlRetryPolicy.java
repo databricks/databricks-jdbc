@@ -10,6 +10,7 @@ import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.PortUnreachableException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.security.cert.CertPathBuilderException;
@@ -28,6 +29,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongSupplier;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import org.apache.http.conn.ConnectTimeoutException;
@@ -78,11 +80,14 @@ public final class SqlRetryPolicy {
           "timed out",
           "server failure",
           "servfail");
-  // The peer closed the connection mid-handshake (JDK 11+ and JDK 8 wording). Other handshake
-  // failures, such as a fatal alert or no common protocol, are permanent.
+  // The peer closed the connection mid-handshake (JDK 11+ and JDK 8 wording). Such a handshake,
+  // or one with an EOF cause, is a connect failure that non-idempotent requests may retry.
   private static final List<String> TRANSIENT_HANDSHAKE_MARKERS =
       Arrays.asList(
           "remote host terminated the handshake", "remote host closed connection during handshake");
+  // The JDK reports a reset or closed connection under TLS as "SSLException: Connection reset".
+  private static final List<String> PEER_CLOSED_TLS_MARKERS =
+      Arrays.asList("connection reset", "broken pipe");
   private static final int MAX_CAUSE_DEPTH = 16;
 
   /** Failure classes with separate time budgets. */
@@ -210,7 +215,7 @@ public final class SqlRetryPolicy {
     if (error == null
         || isCertificateVerificationFailure(error)
         || isPermanentDnsFailure(error)
-        || isPermanentHandshakeFailure(error)) {
+        || isPermanentTlsFailure(error)) {
       return false;
     }
     if (isConnectFailure(error)) {
@@ -320,12 +325,16 @@ public final class SqlRetryPolicy {
     return false;
   }
 
+  /**
+   * A TLS error the peer did not cause by closing the connection is permanent: a fatal alert, no
+   * common protocol, or TLS to a plaintext port ("Unsupported or unrecognized SSL message").
+   */
   @VisibleForTesting
-  static boolean isPermanentHandshakeFailure(Throwable error) {
+  static boolean isPermanentTlsFailure(Throwable error) {
     Throwable cause = error;
     for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
-      if (cause instanceof SSLHandshakeException) {
-        return !isPeerClosedHandshake(cause);
+      if (cause instanceof SSLException) {
+        return !isPeerClosedHandshake(cause) && !isPeerClosedTls(cause);
       }
       cause = cause.getCause();
     }
@@ -333,18 +342,30 @@ public final class SqlRetryPolicy {
   }
 
   private static boolean isPeerClosedHandshake(Throwable handshakeFailure) {
-    String message =
-        handshakeFailure.getMessage() == null
-            ? ""
-            : handshakeFailure.getMessage().toLowerCase(Locale.ROOT);
-    for (String marker : TRANSIENT_HANDSHAKE_MARKERS) {
+    return hasMarker(handshakeFailure, TRANSIENT_HANDSHAKE_MARKERS)
+        || hasCause(handshakeFailure, EOFException.class);
+  }
+
+  /** A reset or closed connection under TLS; retried like other I/O errors. */
+  private static boolean isPeerClosedTls(Throwable tlsFailure) {
+    return hasMarker(tlsFailure, PEER_CLOSED_TLS_MARKERS)
+        || hasCause(tlsFailure, SocketException.class);
+  }
+
+  private static boolean hasMarker(Throwable error, List<String> markers) {
+    String message = error.getMessage() == null ? "" : error.getMessage().toLowerCase(Locale.ROOT);
+    for (String marker : markers) {
       if (message.contains(marker)) {
         return true;
       }
     }
-    Throwable cause = handshakeFailure.getCause();
+    return false;
+  }
+
+  private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+    Throwable cause = error.getCause();
     for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
-      if (cause instanceof EOFException) {
+      if (type.isInstance(cause)) {
         return true;
       }
       cause = cause.getCause();
@@ -353,8 +374,8 @@ public final class SqlRetryPolicy {
   }
 
   /**
-   * Charges the failed attempt to its budget class, as main's per-class accumulators did, and
-   * returns the next wait if it still fits that class's budget.
+   * Charges the failed attempt's duration and the next wait to its budget class (main charged only
+   * the waits) and returns the next wait if it still fits that class's budget.
    */
   private long nextDelay(
       Attempts attempts,
