@@ -28,6 +28,7 @@ import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.dbclient.IDatabricksMetadataClient;
 import com.databricks.jdbc.dbclient.impl.common.CrossReferenceKeysDatabricksResultSetAdapter;
 import com.databricks.jdbc.dbclient.impl.common.ImportedKeysDatabricksResultSetAdapter;
+import com.databricks.jdbc.dbclient.impl.common.MetadataResultFixtures;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.core.ResultColumn;
 import com.databricks.sdk.service.sql.StatementState;
@@ -1767,5 +1768,27 @@ public class DatabricksMetadataQueryClientTest {
     assertEquals(GET_PROCEDURE_COLUMNS_STATEMENT_ID, actualResult.getStatementId(), description);
     assertEquals(
         1, ((DatabricksResultSetMetaData) actualResult.getMetaData()).getTotalRows(), description);
+  }
+
+  @Test
+  void listProcedureColumnsReportsTimeParametersAsTime() throws SQLException {
+    when(session.getComputeResource()).thenReturn(WAREHOUSE_COMPUTE);
+    when(mockClient.executeStatement(
+            anyString(),
+            eq(WAREHOUSE_COMPUTE),
+            any(),
+            eq(StatementType.METADATA),
+            eq(session),
+            any(),
+            eq(MetadataOperationType.GET_PROCEDURE_COLUMNS)))
+        .thenReturn(MetadataResultFixtures.procedureParameter("TIME"));
+
+    try (DatabricksResultSet columns =
+        new DatabricksMetadataQueryClient(mockClient)
+            .listProcedureColumns(session, TEST_CATALOG, TEST_SCHEMA, "p", null)) {
+      assertTrue(columns.next());
+      assertEquals(Types.TIME, columns.getInt("DATA_TYPE"));
+      assertEquals("TIME", columns.getString("TYPE_NAME"));
+    }
   }
 }
