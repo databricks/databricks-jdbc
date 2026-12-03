@@ -367,6 +367,31 @@ public class StreamingColumnarResultTest {
   }
 
   @Test
+  void testNonEmptyBatchFollowedByEmptyTerminalBatch() throws SQLException {
+    TFetchResultsResp dataBatch =
+        createResponseWithStringData(Arrays.asList("row1_col1", "row1_col2"), true);
+    TFetchResultsResp emptyTerminal = createEmptyResponse(false);
+
+    when(databricksClient.getMoreResults(statement)).thenReturn(emptyTerminal);
+
+    StreamingColumnarResult result = new StreamingColumnarResult(dataBatch, statement, session);
+
+    try {
+      assertTrue(result.next());
+      assertEquals("row1_col1", result.getObject(0));
+
+      // The empty terminal batch is skipped by the provider; next() must report end of results
+      // rather than waiting on (or failing to find) the released empty batch.
+      assertFalse(result.next());
+      assertEquals(0, result.getCurrentRow());
+      assertFalse(result.hasNext());
+      assertFalse(result.next());
+    } finally {
+      result.close();
+    }
+  }
+
+  @Test
   void testGetRowCount() throws SQLException {
     TFetchResultsResp response =
         createResponseWithStringData(

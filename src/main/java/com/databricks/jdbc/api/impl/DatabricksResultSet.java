@@ -58,6 +58,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   enum ResultSetType {
     SEA_ARROW_BATCH,
     SEA_ARROW_ENABLED,
+    SEA_COLUMNAR_INLINE,
     SEA_INLINE,
     THRIFT_ARROW_ENABLED,
     THRIFT_INLINE,
@@ -97,9 +98,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   // True when the owning SEA connection targets an all-purpose cluster. Statement IDs recovered via
   // getStatement(rawId) carry no APC target, so the connection compute is also consulted.
   private boolean allPurposeClusterConnection = false;
-  // Set when next() exhausts an Arrow result whose manifest row count cannot be relied on.
+  // Set when next() exhausts a SEA result whose manifest row count cannot be relied on.
   // This lets isAfterLast() distinguish being ON the last row from moving PAST it.
-  private boolean arrowResultExhausted = false;
+  private boolean streamingSeaResultExhausted = false;
   private boolean thriftNativeMetadataResult = false;
 
   // Cached telemetry collector resolved once at construction time to avoid
@@ -151,6 +152,11 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
           break;
         case JSON_ARRAY:
           this.resultSetType = ResultSetType.SEA_INLINE;
+          break;
+        case COLUMN_BASED_SET:
+          this.resultSetType = ResultSetType.SEA_COLUMNAR_INLINE;
+          break;
+        default:
           break;
       }
     } else {
@@ -438,9 +444,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     if (!hasNext) {
       stopHeartbeat();
-      if (executionResult instanceof ArrowResult
-          && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows())) {
-        arrowResultExhausted = true;
+      // An empty result is never AFTER last (JDBC), so only mark exhaustion once a row was visited.
+      if (usesExhaustionForCursorState() && executionResult.getCurrentRow() >= 0) {
+        streamingSeaResultExhausted = true;
       }
     }
     return hasNext;
@@ -639,8 +645,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       LOGGER.debug("Heartbeat is not supported for APC statements");
       return false;
     }
-    // SEA inline — all data loaded in memory at construction
-    if (resultSetType == ResultSetType.SEA_INLINE) {
+    // SEA inline continuations do not require server-side statement heartbeats.
+    if (resultSetType == ResultSetType.SEA_INLINE
+        || resultSetType == ResultSetType.SEA_COLUMNAR_INLINE) {
       return false;
     }
     // Update count — no result rows
@@ -1079,11 +1086,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     if (truncatedByMaxRows) {
       return true;
     }
-    // SEA Arrow manifests may omit total_row_count. Use provider exhaustion so isAfterLast()
-    // is true only AFTER the last row, not while the cursor is still positioned ON it.
-    if (executionResult instanceof ArrowResult
-        && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows())) {
-      return arrowResultExhausted;
+    // Streaming SEA cursors remain on their final row after exhaustion, and their manifests may
+    // omit total_row_count. Track the failed next() call to distinguish ON last from AFTER last.
+    if (usesExhaustionForCursorState()) {
+      return streamingSeaResultExhausted;
     }
     return executionResult.getCurrentRow() >= resultSetMetaData.getTotalRows();
   }
@@ -1091,6 +1097,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   @Override
   public boolean isFirst() throws SQLException {
     checkIfClosed();
+    // Exhausted cursors keep their final row index; after next() returns false they are AFTER last.
+    if (usesExhaustionForCursorState() && streamingSeaResultExhausted) {
+      return false;
+    }
     return executionResult.getCurrentRow() == 0;
   }
 
@@ -1119,6 +1129,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     if (maxRowsLimit > 0 && rowsReturned >= maxRowsLimit) {
       return true;
     }
+    // Exhausted cursors keep their final row index; after next() returns false they are AFTER last.
+    if (usesExhaustionForCursorState() && streamingSeaResultExhausted) {
+      return false;
+    }
     if (executionResult instanceof LazyThriftResult
         || executionResult instanceof StreamingColumnarResult
         || executionResult instanceof LazyThriftInlineArrowResult
@@ -1131,6 +1145,12 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       return executionResult.getCurrentRow() >= 0 && !executionResult.hasNext();
     }
     return executionResult.getCurrentRow() == resultSetMetaData.getTotalRows() - 1;
+  }
+
+  private boolean usesExhaustionForCursorState() {
+    return resultSetType == ResultSetType.SEA_COLUMNAR_INLINE
+        || (executionResult instanceof ArrowResult
+            && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows()));
   }
 
   @Override
@@ -1166,6 +1186,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     checkIfClosed();
     // JDBC spec: getRow() returns 0 when cursor is not on a valid row (after last)
     if (truncatedByMaxRows) {
+      return 0;
+    }
+    // Exhausted cursors keep their final row index; after next() returns false they are AFTER last.
+    if (usesExhaustionForCursorState() && streamingSeaResultExhausted) {
       return 0;
     }
     return (int) executionResult.getCurrentRow() + 1;
@@ -1736,6 +1760,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
           silenceNonTerminalExceptions);
     }
     if (this.resultSetType.equals(ResultSetType.THRIFT_INLINE)
+        || this.resultSetType.equals(ResultSetType.SEA_COLUMNAR_INLINE)
         || this.resultSetType.equals(ResultSetType.SEA_INLINE)) {
       LOGGER.error("Complex data types are not supported in inline mode");
       throw new DatabricksSQLException(
@@ -1777,6 +1802,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
           silenceNonTerminalExceptions);
     }
     if (this.resultSetType.equals(ResultSetType.THRIFT_INLINE)
+        || this.resultSetType.equals(ResultSetType.SEA_COLUMNAR_INLINE)
         || this.resultSetType.equals(ResultSetType.SEA_INLINE)) {
       LOGGER.error("Complex data types are not supported in inline mode");
       throw new DatabricksSQLException(
@@ -1819,6 +1845,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
           silenceNonTerminalExceptions);
     }
     if (this.resultSetType.equals(ResultSetType.THRIFT_INLINE)
+        || this.resultSetType.equals(ResultSetType.SEA_COLUMNAR_INLINE)
         || this.resultSetType.equals(ResultSetType.SEA_INLINE)) {
       LOGGER.error("Complex data types are not supported in inline mode");
       throw new DatabricksSQLException(
