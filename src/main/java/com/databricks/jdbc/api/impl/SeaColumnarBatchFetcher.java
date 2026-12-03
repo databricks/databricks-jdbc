@@ -111,7 +111,7 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
 
     TRowSet rowSet = toThriftRowSet(page.getColumnarData());
     ColumnarRowView rowView = new ColumnarRowView(rowSet);
-    validateSchema(rowView);
+    validateSchema(rowView, page);
     long rowCount = rowView.getRowCount();
     if (page.getRowCount() != null && page.getRowCount() != rowCount) {
       throw invalid(
@@ -138,9 +138,15 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
     return new TFetchResultsResp().setResults(rowSet).setHasMoreRows(nextChunkIndex != null);
   }
 
-  private void validateSchema(ColumnarRowView rowView) throws DatabricksSQLException {
+  private void validateSchema(ColumnarRowView rowView, ResultData page)
+      throws DatabricksSQLException {
+    boolean emptyPage =
+        (page.getColumnarData().getColumns() == null
+                || page.getColumnarData().getColumns().isEmpty())
+            && (page.getRowCount() == null || page.getRowCount() == 0L);
     if (manifest.getSchema() != null
         && manifest.getSchema().getColumnCount() != null
+        && !emptyPage
         && manifest.getSchema().getColumnCount() != rowView.getColumnCount()) {
       throw invalid("Columnar result does not match manifest schema");
     }
@@ -163,22 +169,51 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
   }
 
   private static int columnSize(ColumnVector vector) throws DatabricksSQLException {
-    if (vector == null || vector.getValues() == null) {
+    if (vector == null) {
       throw invalid("Unsupported columnar values arm");
     }
-    return vector.getValues().size();
+    if (vector.getBoolValues() != null) {
+      return valuesOrEmpty(vector.getBoolValues()).size();
+    }
+    if (vector.getByteValues() != null) {
+      return valuesOrEmpty(vector.getByteValues()).size();
+    }
+    if (vector.getI16Values() != null) {
+      return valuesOrEmpty(vector.getI16Values()).size();
+    }
+    if (vector.getI32Values() != null) {
+      return valuesOrEmpty(vector.getI32Values()).size();
+    }
+    if (vector.getI64Values() != null) {
+      return valuesOrEmpty(vector.getI64Values()).size();
+    }
+    if (vector.getDoubleValues() != null) {
+      return valuesOrEmpty(vector.getDoubleValues()).size();
+    }
+    if (vector.getStringValues() != null) {
+      return valuesOrEmpty(vector.getStringValues()).size();
+    }
+    if (vector.getBinaryValues() != null) {
+      return valuesOrEmpty(vector.getBinaryValues()).size();
+    }
+    throw invalid("Unsupported columnar values arm");
+  }
+
+  private static <T> List<T> valuesOrEmpty(ColumnVector.Values<T> values) {
+    return values.getValues() == null ? Collections.emptyList() : values.getValues();
   }
 
   private static TColumn toThriftColumn(ColumnVector vector) throws DatabricksSQLException {
     byte[] nulls = vector.getNullMask();
     if (vector.getBoolValues() != null) {
-      TBoolColumn column = new TBoolColumn().setValues(vector.getBoolValues().getValues());
+      TBoolColumn column = new TBoolColumn().setValues(valuesOrEmpty(vector.getBoolValues()));
       setNulls(column, nulls);
       return TColumn.boolVal(column);
     }
     if (vector.getByteValues() != null) {
-      List<Byte> values = new ArrayList<>(vector.getByteValues().getValues().size());
-      for (Integer value : vector.getByteValues().getValues()) {
+      List<Integer> sourceValues = valuesOrEmpty(vector.getByteValues());
+      List<Byte> values = new ArrayList<>(sourceValues.size());
+      for (Integer value : sourceValues) {
         values.add(value.byteValue());
       }
       TByteColumn column = new TByteColumn().setValues(values);
@@ -186,8 +221,9 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
       return TColumn.byteVal(column);
     }
     if (vector.getI16Values() != null) {
-      List<Short> values = new ArrayList<>(vector.getI16Values().getValues().size());
-      for (Short value : vector.getI16Values().getValues()) {
+      List<Short> sourceValues = valuesOrEmpty(vector.getI16Values());
+      List<Short> values = new ArrayList<>(sourceValues.size());
+      for (Short value : sourceValues) {
         values.add(value);
       }
       TI16Column column = new TI16Column().setValues(values);
@@ -195,28 +231,29 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
       return TColumn.i16Val(column);
     }
     if (vector.getI32Values() != null) {
-      TI32Column column = new TI32Column().setValues(vector.getI32Values().getValues());
+      TI32Column column = new TI32Column().setValues(valuesOrEmpty(vector.getI32Values()));
       setNulls(column, nulls);
       return TColumn.i32Val(column);
     }
     if (vector.getI64Values() != null) {
-      TI64Column column = new TI64Column().setValues(vector.getI64Values().getValues());
+      TI64Column column = new TI64Column().setValues(valuesOrEmpty(vector.getI64Values()));
       setNulls(column, nulls);
       return TColumn.i64Val(column);
     }
     if (vector.getDoubleValues() != null) {
-      TDoubleColumn column = new TDoubleColumn().setValues(vector.getDoubleValues().getValues());
+      TDoubleColumn column = new TDoubleColumn().setValues(valuesOrEmpty(vector.getDoubleValues()));
       setNulls(column, nulls);
       return TColumn.doubleVal(column);
     }
     if (vector.getStringValues() != null) {
-      TStringColumn column = new TStringColumn().setValues(vector.getStringValues().getValues());
+      TStringColumn column = new TStringColumn().setValues(valuesOrEmpty(vector.getStringValues()));
       setNulls(column, nulls);
       return TColumn.stringVal(column);
     }
     if (vector.getBinaryValues() != null) {
-      List<ByteBuffer> values = new ArrayList<>(vector.getBinaryValues().getValues().size());
-      for (byte[] value : vector.getBinaryValues().getValues()) {
+      List<byte[]> sourceValues = valuesOrEmpty(vector.getBinaryValues());
+      List<ByteBuffer> values = new ArrayList<>(sourceValues.size());
+      for (byte[] value : sourceValues) {
         values.add(ByteBuffer.wrap(value));
       }
       TBinaryColumn column = new TBinaryColumn().setValues(values);
