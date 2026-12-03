@@ -53,9 +53,14 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
     this.manifest = manifest;
     this.statementId = statementId;
     this.session = session;
-    // Proto3 JSON may omit the whole result object for an empty first page.
-    if (initialPage == null
-        && (manifest.getTotalRowCount() == null || manifest.getTotalRowCount() == 0L)) {
+    // Proto3 JSON may omit the whole result object for an empty first page. With an unknown row
+    // count, only treat it as empty when the manifest does not report any chunks either.
+    Long totalRowCount = manifest.getTotalRowCount();
+    Long totalChunkCount = manifest.getTotalChunkCount();
+    boolean manifestReportsNoRows =
+        (totalRowCount != null && totalRowCount == 0L)
+            || (totalRowCount == null && (totalChunkCount == null || totalChunkCount == 0L));
+    if (initialPage == null && manifestReportsNoRows) {
       initialPage = new ResultData();
     }
     this.initialResponse = adaptPage(initialPage, 0, 0);

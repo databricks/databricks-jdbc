@@ -86,6 +86,13 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
+  void rejectsMissingInitialPageWhenUnknownRowCountButChunksReported() {
+    assertInvalidState(
+        constructionFailure(null, manifest(1L).setTotalChunkCount(2L)),
+        "Missing SEA result page 0");
+  }
+
+  @Test
   void rejectsMissingColumnarDataForNonEmptyPage() {
     assertInvalidState(
         constructionFailure(new ResultData().setRowCount(1L), manifest(1L)),
