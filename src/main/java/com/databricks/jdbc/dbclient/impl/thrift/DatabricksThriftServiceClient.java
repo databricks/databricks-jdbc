@@ -53,6 +53,8 @@ public class DatabricksThriftServiceClient implements IDatabricksClient, IDatabr
 
   private static final JdbcLogger LOGGER =
       JdbcLoggerFactory.getLogger(DatabricksThriftServiceClient.class);
+  // Largest resultRowLimit the server accepts; larger limits are enforced client-side only.
+  private static final long MAX_SERVER_RESULT_ROW_LIMIT = Integer.MAX_VALUE - 1L;
   private final DatabricksThriftAccessor thriftAccessor;
   private final IDatabricksConnectionContext connectionContext;
   private TProtocolVersion serverProtocolVersion = JDBC_THRIFT_VERSION;
@@ -321,12 +323,13 @@ public class DatabricksThriftServiceClient implements IDatabricksClient, IDatabr
       request.setUseArrowNativeTypes(arrowNativeTypes);
     }
 
-    int maxRows = (parentStatement == null) ? 0 : parentStatement.getMaxRows();
-    if (maxRows > 0) { // set request param only if user has set maxRows.
-      // Similar
-      // behavior
-      // to SEA flow
+    long maxRows = (parentStatement == null) ? 0 : parentStatement.getLargeMaxRows();
+    // Set the server limit only if the user set maxRows and the server accepts it (same as SEA).
+    // DatabricksResultSet.next() enforces the full limit client-side either way.
+    if (maxRows > 0 && maxRows <= MAX_SERVER_RESULT_ROW_LIMIT) {
       request.setResultRowLimit(maxRows);
+    } else if (maxRows > MAX_SERVER_RESULT_ROW_LIMIT) {
+      LOGGER.debug("maxRows {} exceeds the server row limit; enforcing it client-side", maxRows);
     }
 
     if (statementType == StatementType.METADATA) {
