@@ -5,11 +5,7 @@ import static org.mockito.Mockito.*;
 
 import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.Reader;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -1418,12 +1414,12 @@ public class DatabricksArrayTest {
         () ->
             assertEquals(
                 timestamp, result.getObject(2, Collections.singletonMap("TIME", Timestamp.class))),
-        () -> assertEquals(clock, read(result.getCharacterStream(2))),
-        () -> assertEquals(clock, read(result.getCharacterStream("VALUE"))),
-        () -> assertEquals(clock, read(result.getAsciiStream(2))),
-        () -> assertEquals(clock, read(result.getAsciiStream("VALUE"))),
-        () -> assertEquals(clock, read(result.getUnicodeStream(2))),
-        () -> assertEquals(clock, read(result.getUnicodeStream("VALUE"))));
+        () -> assertEquals(clock, TimeFixtures.read(result.getCharacterStream(2))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getCharacterStream("VALUE"))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getAsciiStream(2))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getAsciiStream("VALUE"))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getUnicodeStream(2))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getUnicodeStream("VALUE"))));
     assertEquals(clock == null, result.wasNull());
     assertAll(
         () -> assertThrows(SQLFeatureNotSupportedException.class, () -> result.getNString(2)),
@@ -1434,24 +1430,5 @@ public class DatabricksArrayTest {
         () ->
             assertThrows(
                 SQLFeatureNotSupportedException.class, () -> result.getNCharacterStream("VALUE")));
-  }
-
-  private static String read(InputStream input) throws Exception {
-    return input == null ? null : read(new InputStreamReader(input, StandardCharsets.UTF_8));
-  }
-
-  private static String read(Reader reader) throws Exception {
-    if (reader == null) {
-      return null;
-    }
-    try (Reader input = reader) {
-      StringBuilder text = new StringBuilder();
-      char[] buffer = new char[64];
-      int count;
-      while ((count = input.read(buffer)) != -1) {
-        text.append(buffer, 0, count);
-      }
-      return text.toString();
-    }
   }
 }

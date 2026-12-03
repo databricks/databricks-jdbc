@@ -28,9 +28,10 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Converts DATE and TIMESTAMP values, and ISO date or timestamp text in string columns, to the JDBC
- * 4.2 {@code java.time} types for {@code ResultSet.getObject(column, Class)}, and for nested values
- * read through a type map ({@code Array.getArray(Map)}, {@code Struct.getAttributes(Map)}).
+ * Converts DATE, TIMESTAMP and TIME values, and ISO date or timestamp text in string columns, to
+ * the JDBC 4.2 {@code java.time} types for {@code ResultSet.getObject(column, Class)}, and for
+ * nested values read through a type map ({@code Array.getArray(Map)}, {@code
+ * Struct.getAttributes(Map)}).
  *
  * <p>Databricks stores DATE and TIMESTAMP on the proleptic Gregorian calendar. {@code
  * java.sql.Date} and {@code java.sql.Timestamp} use the hybrid Julian/Gregorian calendar and have
@@ -47,6 +48,8 @@ import java.util.Map;
  *       session time zone, or in UTC if no zone is known.
  *   <li>{@link String}: the server's text for the value (JSON and Thrift columnar results).
  *   <li>{@link java.sql.Date} or {@link Timestamp}: a value that only exists as a legacy type.
+ *   <li>{@link java.time.LocalTime}, {@link java.sql.Time}, clock text or a nanosecond-of-day
+ *       count: a TIME value.
  * </ul>
  *
  * <p>Text is best effort: the server may already have lost precision or the era. TIMESTAMP text
@@ -66,7 +69,10 @@ import java.util.Map;
  * DATE          | exact              | atStartOfDay()        | error   | error
  * TIMESTAMP_NTZ | date part          | exact                 | error   | error
  * TIMESTAMP     | session-local date | session-local fields  | exact   | exact, UTC offset
+ * TIME          | error              | error                 | error   | error
  * </pre>
+ *
+ * <p>TIME converts only to {@link java.time.LocalTime}, exactly.
  */
 public final class JavaTimeConverter {
 
@@ -125,7 +131,8 @@ public final class JavaTimeConverter {
    * alone as DATE, a date and time as TIMESTAMP_NTZ, and a date and time with an offset as
    * TIMESTAMP.
    *
-   * @param type the requested class, one of the types accepted by {@link #isJavaTimeType}
+   * @param type the requested class, a type accepted by {@link #isJavaTimeType}, or {@code
+   *     LocalTime} for TIME
    * @param columnSqlType the column type, as defined in {@link Types}
    * @param columnTypeName the column type name from the result set metadata, may be null
    * @param value the source value, see the class documentation
@@ -145,6 +152,12 @@ public final class JavaTimeConverter {
       } catch (java.time.DateTimeException | IllegalArgumentException exception) {
         throw TimeConverter.invalidValue(exception);
       }
+    }
+    if (columnSqlType == Types.TIME) {
+      throw unsupported(
+          String.format(
+              "Cannot convert a TIME column to %s; TIME converts only to java.time.LocalTime",
+              type.getName()));
     }
     boolean isText = isCharacterType(columnSqlType);
     if (!isSupportedColumnType(columnSqlType)) {
@@ -211,7 +224,8 @@ public final class JavaTimeConverter {
    * Converts a DATE, TIMESTAMP, TIMESTAMP_NTZ or TIME (LocalTime only) value nested in an ARRAY,
    * STRUCT or MAP to the requested {@code java.time} type.
    *
-   * @param type the requested class, one of the types accepted by {@link #isJavaTimeType}
+   * @param type the requested class, a type accepted by {@link #isJavaTimeType}, or {@code
+   *     LocalTime} for TIME
    * @param typeName the nested value's type name, e.g. {@code DATE}
    * @param value the source value, see the class documentation
    * @return the converted value, or null if {@code value} is null

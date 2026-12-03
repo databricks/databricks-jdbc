@@ -5,24 +5,14 @@ import static org.mockito.Mockito.*;
 
 import com.databricks.jdbc.api.impl.converters.JavaTimeConverter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
-import com.databricks.jdbc.api.internal.IDatabricksSession;
-import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThriftUtil;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
-import com.databricks.jdbc.model.core.ColumnInfo;
-import com.databricks.jdbc.model.core.ColumnInfoTypeName;
-import com.databricks.jdbc.model.core.Format;
-import com.databricks.jdbc.model.core.ResultData;
-import com.databricks.jdbc.model.core.ResultManifest;
-import com.databricks.jdbc.model.core.ResultSchema;
-import com.databricks.jdbc.model.core.StatementStatus;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
-import com.databricks.sdk.service.sql.StatementState;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -271,44 +261,59 @@ class TimeResultConversionTest {
     assertEquals("{\"null\":\"09:15:00.123456\"}", values.toString());
   }
 
-  @Test
-  void supportedTimeTypeMapTargetsConvertValues() throws Exception {
-    for (boolean complex : new boolean[] {false, true}) {
-      try (DatabricksResultSet result =
-          TimeFixtures.inlineResult("TIME(6)", "09:15:00.123456", false, complex)) {
-        assertTrue(result.next());
-        Map<String, Class<?>> timeMap = Collections.singletonMap("TIME", Time.class);
-        Object mapped = result.getObject(1, timeMap);
+  static Stream<Arguments> timeTypeMapTargets() {
+    List<Arguments> cases = new ArrayList<>();
+    for (Class<?> target :
+        Arrays.asList(
+            Time.class,
+            String.class,
+            LocalTime.class,
+            LocalDate.class,
+            LocalDateTime.class,
+            Instant.class,
+            OffsetDateTime.class)) {
+      for (boolean complex : new boolean[] {false, true}) {
+        cases.add(Arguments.of(target, complex));
+      }
+    }
+    return cases.stream();
+  }
+
+  /** String and LocalTime map as requested; other targets, including java.time ones, get Time. */
+  @ParameterizedTest(name = "{0} complex={1}")
+  @MethodSource("timeTypeMapTargets")
+  void timeTypeMapTargetsConvertValues(Class<?> target, boolean complex) throws Exception {
+    String clock = "09:15:00.123456";
+    Map<String, Class<?>> mapping = Collections.singletonMap("TIME", target);
+    try (DatabricksResultSet result = TimeFixtures.inlineResult("TIME(6)", clock, false, complex)) {
+      assertTrue(result.next());
+      Object mapped = result.getObject(1, mapping);
+      if (target == String.class) {
+        assertEquals(clock, mapped);
+      } else if (target == LocalTime.class) {
+        assertEquals(LocalTime.parse(clock), mapped);
+      } else {
+        assertInstanceOf(Time.class, mapped);
         assertEquals(result.getTime(1), mapped);
         assertEquals(123, Math.floorMod(((Time) mapped).getTime(), 1000L));
-        assertEquals(
-            "09:15:00.123456", result.getObject(1, Collections.singletonMap("TIME", String.class)));
-        assertEquals(
-            LocalTime.parse("09:15:00.123456"),
-            result.getObject(1, Collections.singletonMap("TIME", LocalTime.class)));
-        assertFalse(result.wasNull());
       }
-      try (DatabricksResultSet result =
-          TimeFixtures.inlineResult("TIME(6)", null, false, complex)) {
-        assertTrue(result.next());
-        assertNull(result.getObject(1, Collections.singletonMap("TIME", Time.class)));
-        assertTrue(result.wasNull());
-        assertNull(result.getObject(1, Collections.singletonMap("TIME", String.class)));
-        assertTrue(result.wasNull());
-      }
+      assertEquals(mapped, result.getObject("clock", mapping));
+      assertFalse(result.wasNull());
+    }
+    try (DatabricksResultSet result = TimeFixtures.inlineResult("TIME(6)", null, false, complex)) {
+      assertTrue(result.next());
+      assertNull(result.getObject(1, mapping));
+      assertTrue(result.wasNull());
     }
   }
 
-  static Stream<Class<?>> unsupportedTimeTypes() {
-    return Stream.of(LocalDate.class, LocalDateTime.class, Instant.class, OffsetDateTime.class);
-  }
-
   @ParameterizedTest
-  @MethodSource("unsupportedTimeTypes")
-  void unsupportedJavaTimeTypeMapTargetsKeepTime(Class<?> target) throws Exception {
-    String json = "[\"01:02:03.123456\"]";
+  @ValueSource(
+      classes = {LocalDate.class, LocalDateTime.class, Instant.class, OffsetDateTime.class})
+  void unsupportedJavaTimeTypeMapTargetsKeepNestedTime(Class<?> target) throws Exception {
     DatabricksArray array =
-        new ComplexDataTypeParser().parseJsonStringToDbArray(json, "ARRAY<TIME(6)>");
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbArray("[\"01:02:03.123456\"]", "ARRAY<TIME(6)>");
     DatabricksStruct struct =
         new ComplexDataTypeParser()
             .parseJsonStringToDbStruct("{\"t\":\"01:02:03.123456\"}", "STRUCT<t:TIME(6)>");
@@ -317,23 +322,6 @@ class TimeResultConversionTest {
     assertNull(JavaTimeConverter.getJavaTimeMapping(mapping, "TIME(6)"));
     assertSame(array.getArray(), array.getArray(mapping));
     assertArrayEquals(struct.getAttributes(), struct.getAttributes(mapping));
-    for (boolean complex : new boolean[] {false, true}) {
-      try (DatabricksResultSet result =
-          TimeFixtures.inlineResult("TIME(6)", "01:02:03.123456", false, complex)) {
-        assertTrue(result.next());
-        Time mapped = assertInstanceOf(Time.class, result.getObject(1, mapping));
-        assertEquals(result.getTime(1), mapped);
-        assertEquals(123, Math.floorMod(mapped.getTime(), 1000L));
-        assertEquals(mapped, result.getObject("clock", mapping));
-        assertFalse(result.wasNull());
-      }
-      try (DatabricksResultSet result =
-          TimeFixtures.inlineResult("TIME(6)", null, false, complex)) {
-        assertTrue(result.next());
-        assertNull(result.getObject(1, mapping));
-        assertTrue(result.wasNull());
-      }
-    }
     assertEquals(
         LocalTime.parse("01:02:03.123456"),
         ((Object[]) array.getArray(Collections.singletonMap("TIME", LocalTime.class)))[0]);
@@ -342,40 +330,15 @@ class TimeResultConversionTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void localTimeRequestsOnNonTimeColumnsKeepExistingBehavior(boolean strict) throws Exception {
-    IDatabricksSession session = mock(IDatabricksSession.class);
-    IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
-    when(session.getConnectionContext()).thenReturn(context);
-    when(context.isStrictGetObjectConversionEnabled()).thenReturn(strict);
-    List<ColumnInfo> columns =
-        Arrays.asList(
-            new ColumnInfo()
-                .setName("ts")
-                .setTypeName(ColumnInfoTypeName.TIMESTAMP)
-                .setTypeText("TIMESTAMP"),
-            new ColumnInfo()
-                .setName("s")
-                .setTypeName(ColumnInfoTypeName.STRING)
-                .setTypeText("STRING"),
-            new ColumnInfo().setName("i").setTypeName(ColumnInfoTypeName.INT).setTypeText("INT"));
-    ResultManifest manifest =
-        new ResultManifest()
-            .setFormat(Format.JSON_ARRAY)
-            .setTotalChunkCount(1L)
-            .setTotalRowCount(1L)
-            .setSchema(new ResultSchema().setColumns(columns).setColumnCount(3L));
     try (DatabricksResultSet result =
-        new DatabricksResultSet(
-            new StatementStatus().setState(StatementState.SUCCEEDED),
-            new StatementId("time-other-columns"),
-            new ResultData()
-                .setChunkIndex(0L)
-                .setDataArray(
-                    Collections.singletonList(
-                        Arrays.asList("2024-01-02 03:04:05.678", "09:15:00", "5"))),
-            manifest,
-            StatementType.QUERY,
-            session,
-            null)) {
+        TimeFixtures.inlineResult(
+            Arrays.asList(
+                TimeFixtures.column("ts", "TIMESTAMP"),
+                TimeFixtures.column("s", "STRING"),
+                TimeFixtures.column("i", "INT")),
+            Arrays.asList("2024-01-02 03:04:05.678", "09:15:00", "5"),
+            strict,
+            false)) {
       assertTrue(result.next());
       for (int column = 1; column <= 3; column++) {
         final int index = column;

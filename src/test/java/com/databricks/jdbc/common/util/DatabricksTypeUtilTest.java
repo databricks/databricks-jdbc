@@ -339,7 +339,9 @@ class DatabricksTypeUtilTest {
             Map.entry(Types.STRUCT, DatabricksTypeUtil.STRUCT),
             Map.entry(Types.SMALLINT, DatabricksTypeUtil.SMALLINT),
             Map.entry(Types.TINYINT, DatabricksTypeUtil.TINYINT),
-            Map.entry(Types.BIT, DatabricksTypeUtil.BOOLEAN));
+            Map.entry(Types.BIT, DatabricksTypeUtil.BOOLEAN),
+            // TIME parameters are not supported, so TIME has no Databricks parameter type.
+            Map.entry(Types.TIME, DatabricksTypeUtil.NULL));
 
     expectedMappings.forEach(
         (sqlType, expectedType) ->

@@ -1878,8 +1878,6 @@ public class DatabricksPreparedStatementTest {
       assertThrows(
           SQLFeatureNotSupportedException.class, () -> statement.setObject(1, time, Types.TIME, 3));
       assertThrows(SQLFeatureNotSupportedException.class, () -> statement.setNull(1, Types.TIME));
-      assertEquals(
-          DatabricksTypeUtil.NULL, DatabricksTypeUtil.getDatabricksTypeFromSQLType(Types.TIME));
     }
   }
 

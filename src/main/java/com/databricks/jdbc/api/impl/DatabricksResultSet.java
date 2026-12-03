@@ -2595,10 +2595,11 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   }
 
   /**
-   * Returns the value of a DATE or TIMESTAMP column as a {@code java.time} type. The value is built
-   * from the source value instead of from {@code java.sql.Date}/{@code java.sql.Timestamp}, so BC
-   * and pre-1582 values are exact for Arrow results. Unsupported combinations, such as an {@link
-   * Instant} from a TIMESTAMP_NTZ column, throw an {@code UNSUPPORTED_OPERATION} error.
+   * Returns the value of a DATE or TIMESTAMP column as a {@code java.time} type, or of a TIME
+   * column as a {@link LocalTime}. The value is built from the source value instead of from {@code
+   * java.sql.Date}/{@code java.sql.Timestamp}, so BC and pre-1582 values are exact for Arrow
+   * results. Unsupported combinations, such as an {@link Instant} from a TIMESTAMP_NTZ column,
+   * throw an {@code UNSUPPORTED_OPERATION} error.
    */
   private Object getJavaTimeObject(int columnIndex, Class<?> type) throws SQLException {
     Object object = getTemporalObjectInternal(columnIndex);
@@ -2621,10 +2622,11 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   /**
    * Returns the {@code java.time} class that {@code map} assigns to the column's type name, matched
-   * case-insensitively as for nested values, for DATE, TIMESTAMP and string columns. A
-   * TIMESTAMP_NTZ column reported as TIMESTAMP ({@code EnableTimestampNtzTypeName=0}) also matches
-   * the key {@code TIMESTAMP_NTZ}. Returns null otherwise, including for an invalid column index
-   * (which the caller reports), so other columns keep the overload's null-with-warning behavior.
+   * case-insensitively as for nested values, for DATE, TIME (LocalTime only), TIMESTAMP and string
+   * columns. A TIMESTAMP_NTZ column reported as TIMESTAMP ({@code EnableTimestampNtzTypeName=0})
+   * also matches the key {@code TIMESTAMP_NTZ}. Returns null otherwise, including for an invalid
+   * column index (which the caller reports), so other columns keep the overload's null-with-warning
+   * behavior.
    */
   private Class<?> getMappedJavaTimeType(int columnIndex, Map<String, Class<?>> map)
       throws SQLException {

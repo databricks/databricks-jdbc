@@ -214,14 +214,6 @@ class TimeValidationTest {
       assertFalse(exception.getMessage().contains("86400000000000"));
       assertEquals(1004, exception.getErrorCode());
     }
-    DatabricksParsingException exception =
-        assertThrows(
-            DatabricksParsingException.class,
-            () ->
-                new ComplexDataTypeParser()
-                    .parseJsonStringToDbArray("[86400000000000]", "ARRAY<TIME(6)>"));
-    assertNotNull(exception.getCause());
-    assertFalse(exception.getMessage().contains("86400000000000"));
     DatabricksParsingException structError =
         assertThrows(
             DatabricksParsingException.class,
