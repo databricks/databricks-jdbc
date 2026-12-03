@@ -1,5 +1,7 @@
 package com.databricks.jdbc.model.core;
 
+import com.databricks.jdbc.log.JdbcLogger;
+import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 
@@ -11,6 +13,8 @@ public enum Format {
   CSV,
   JSON_ARRAY,
   UNKNOWN;
+
+  private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(Format.class);
 
   @JsonCreator
   public static Format fromWireValue(String value) {
@@ -24,6 +28,7 @@ public enum Format {
         }
       }
     }
+    LOGGER.warn("Unrecognized result format from server: {}", value);
     return UNKNOWN;
   }
 
