@@ -61,9 +61,18 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
-  void rejectsMissingColumnarData() {
+  void acceptsMissingColumnarDataForEmptyPage() throws Exception {
+    SeaColumnarBatchFetcher fetcher =
+        new SeaColumnarBatchFetcher(new ResultData(), manifest(1L), STATEMENT_ID, session);
+
+    assertTrue(fetcher.getInitialResponse().getResults().getColumns().isEmpty());
+  }
+
+  @Test
+  void rejectsMissingColumnarDataForNonEmptyPage() {
     assertInvalidState(
-        constructionFailure(new ResultData(), manifest(1L)), "Missing columnar_data");
+        constructionFailure(new ResultData().setRowCount(1L), manifest(1L)),
+        "Missing columnar_data");
   }
 
   @Test
