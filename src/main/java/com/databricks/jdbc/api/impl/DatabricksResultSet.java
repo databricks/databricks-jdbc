@@ -159,9 +159,6 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
         default:
           break;
       }
-      if (resultData.getColumnarData() != null) {
-        this.resultSetType = ResultSetType.SEA_COLUMNAR_INLINE;
-      }
     } else {
       executionResult = null;
       resultSetMetaData = null;

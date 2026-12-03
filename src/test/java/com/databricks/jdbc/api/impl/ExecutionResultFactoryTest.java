@@ -105,12 +105,8 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
-  public void testGetResultSet_arrowStreamColumnarPayloadUsesArrowHandlerAndTelemetry()
-      throws SQLException {
-    when(connectionContext.getConnectionUuid()).thenReturn("sample-uuid");
-    lenient().when(connectionContext.getHttpMaxConnectionsPerRoute()).thenReturn(100);
+  public void testGetResultSet_arrowStreamRejectsColumnarPayloadAfterRecordingTelemetry() {
     when(session.getConnectionContext()).thenReturn(connectionContext);
-    lenient().when(connectionContext.getCloudFetchThreadPoolSize()).thenReturn(16);
     ResultManifest manifest =
         new ResultManifest()
             .setFormat(Format.ARROW_STREAM)
@@ -120,12 +116,11 @@ public class ExecutionResultFactoryTest {
     ResultData data = new ResultData().setColumnarData(new ColumnarData());
 
     try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class)) {
-      IExecutionResult result =
-          ExecutionResultFactory.getResultSet(
-              data, manifest, STATEMENT_ID, session, parentStatement);
-
-      assertInstanceOf(ArrowResult.class, result);
-      assertFalse(result instanceof ColumnarDataResult);
+      assertThrows(
+          DatabricksParsingException.class,
+          () ->
+              ExecutionResultFactory.getResultSet(
+                  data, manifest, STATEMENT_ID, session, parentStatement));
       telemetry.verify(
           () ->
               TelemetryHelper.setResultFormat(
@@ -164,6 +159,48 @@ public class ExecutionResultFactoryTest {
     assertTrue(result.next());
     assertNull(result.getObject(0));
     assertEquals(Byte.valueOf((byte) 2), result.getObject(1));
+    result.close();
+  }
+
+  @Test
+  public void testGetResultSet_columnBasedSetProto3EmptyVector() throws Exception {
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.COLUMN_BASED_SET)
+            .setSchema(new ResultSchema().setColumnCount(1L));
+    ResultData data =
+        new ObjectMapper()
+            .readValue(
+                "{\"chunk_index\":0,\"row_offset\":0,"
+                    + "\"columnar_data\":{\"columns\":[{\"string_values\":{}}]}}",
+                ResultData.class);
+
+    IExecutionResult result =
+        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
+
+    assertFalse(result.next());
+    result.close();
+  }
+
+  @Test
+  public void testGetResultSet_columnBasedSetProto3EmptyPage() throws Exception {
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.COLUMN_BASED_SET)
+            .setSchema(new ResultSchema().setColumnCount(1L));
+    ResultData data =
+        new ObjectMapper()
+            .readValue(
+                "{\"chunk_index\":0,\"row_offset\":0,\"columnar_data\":{}}", ResultData.class);
+
+    IExecutionResult result =
+        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
+
+    assertFalse(result.next());
     result.close();
   }
 
