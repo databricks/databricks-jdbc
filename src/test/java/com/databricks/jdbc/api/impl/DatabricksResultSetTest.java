@@ -2495,11 +2495,13 @@ public class DatabricksResultSetTest {
     DatabricksResultSet resultSet = getSeaColumnarResultSet("value");
 
     assertTrue(resultSet.next());
+    assertTrue(resultSet.isFirst());
     assertTrue(resultSet.isLast());
     assertFalse(resultSet.isAfterLast());
     assertEquals(1, resultSet.getRow());
     assertFalse(resultSet.next());
     assertTrue(resultSet.isAfterLast());
+    assertFalse(resultSet.isFirst());
     assertFalse(resultSet.isLast());
     assertEquals(0, resultSet.getRow());
     resultSet.close();
