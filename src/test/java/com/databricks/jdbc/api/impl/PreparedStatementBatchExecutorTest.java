@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
+import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.Warehouse;
@@ -251,6 +252,55 @@ class PreparedStatementBatchExecutorTest {
   }
 
   @Test
+  void apcV9ExecutesEachSetWithNativeParametersWithoutRewriting() throws Exception {
+    setApcProtocolVersion(42249L);
+    when(connection.getConnectionContext()).thenReturn(connectionContext);
+    when(connectionContext.isNativeBatchingEnabled()).thenReturn(false);
+    List<BatchParameterSet> batch = createBatch(2);
+    when(statementExecutor.execute(eq(INSERT_SQL), anyMap(), eq(StatementType.UPDATE), eq(false)))
+        .thenReturn(firstResultSet, secondResultSet);
+    when(firstResultSet.getUpdateCount()).thenReturn(1L);
+    when(secondResultSet.getUpdateCount()).thenReturn(1L);
+
+    assertArrayEquals(
+        new long[] {1, 1}, newExecutor(INSERT_SQL, false, nativeBatchExecutor).executeBatch(batch));
+
+    verify(statementExecutor)
+        .execute(INSERT_SQL, batch.get(0).getParameterBindings(), StatementType.UPDATE, false);
+    verify(statementExecutor)
+        .execute(INSERT_SQL, batch.get(1).getParameterBindings(), StatementType.UPDATE, false);
+  }
+
+  @Test
+  void apcV7ExecutesEachSetWithInterpolatedParameters() throws Exception {
+    setApcProtocolVersion(42247L);
+    when(connection.getConnectionContext()).thenReturn(connectionContext);
+    when(connectionContext.isNativeBatchingEnabled()).thenReturn(false);
+    when(statementExecutor.execute(anyString(), anyMap(), eq(StatementType.UPDATE), eq(false)))
+        .thenReturn(firstResultSet, secondResultSet);
+    when(firstResultSet.getUpdateCount()).thenReturn(1L);
+    when(secondResultSet.getUpdateCount()).thenReturn(1L);
+    ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<Integer, ImmutableSqlParameter>> parametersCaptor =
+        ArgumentCaptor.forClass(Map.class);
+
+    assertArrayEquals(
+        new long[] {1, 1},
+        newExecutor(INSERT_SQL, false, nativeBatchExecutor).executeBatch(createBatch(2)));
+
+    verify(statementExecutor, org.mockito.Mockito.times(2))
+        .execute(
+            sqlCaptor.capture(), parametersCaptor.capture(), eq(StatementType.UPDATE), eq(false));
+    assertEquals(
+        List.of(
+            "INSERT INTO target (id, name) VALUES (1, 'name-1')",
+            "INSERT INTO target (id, name) VALUES (2, 'name-2')"),
+        sqlCaptor.getAllValues());
+    assertTrue(parametersCaptor.getAllValues().stream().allMatch(Map::isEmpty));
+  }
+
+  @Test
   void parameterizedRewriteUsesTheExisting256ParameterChunkLimit() throws Exception {
     setBatchedInsertsEnabled(true);
     when(statementExecutor.execute(anyString(), anyMap(), eq(StatementType.UPDATE), eq(false)))
@@ -339,6 +389,19 @@ class PreparedStatementBatchExecutorTest {
   private void setBatchedInsertsEnabled(boolean enabled) {
     when(connection.getConnectionContext()).thenReturn(connectionContext);
     when(connectionContext.isBatchedInsertsEnabled()).thenReturn(enabled);
+  }
+
+  private void setApcProtocolVersion(long version) {
+    IDatabricksSession session = org.mockito.Mockito.mock(IDatabricksSession.class);
+    when(connection.getSession()).thenReturn(session);
+    when(session.getSessionInfo())
+        .thenReturn(
+            ImmutableSessionInfo.builder()
+                .sessionId("session")
+                .computeResource(new AllPurposeCluster("org", "cluster"))
+                .negotiatedProtocolVersion(version)
+                .build());
+    when(session.getConnectionContext()).thenReturn(connectionContext);
   }
 
   private List<BatchParameterSet> createBatch(int rowCount) {

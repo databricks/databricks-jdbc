@@ -16,7 +16,9 @@ import static org.mockito.Mockito.when;
 
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
+import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.StatementType;
+import com.databricks.jdbc.common.TelemetryLogLevel;
 import com.databricks.jdbc.common.Warehouse;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.common.util.SQLInterpolator;
@@ -27,6 +29,7 @@ import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryHelper;
 import com.google.common.primitives.UnsignedLong;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -205,6 +208,48 @@ public class DatabricksPreparedStatementTest {
     assertEquals(resultSet, newResultSet);
     statement.close();
     assertTrue(statement.isClosed());
+  }
+
+  @Test
+  public void testApcBelowV8InterpolatesParametersAndReportsDowngrade() throws Exception {
+    IDatabricksConnectionContext context =
+        DatabricksConnectionContext.parse(VALID_CLUSTER_URL, new Properties());
+    DatabricksConnection apcConnection = mock(DatabricksConnection.class);
+    IDatabricksSession apcSession = mock(IDatabricksSession.class);
+    AllPurposeCluster cluster = new AllPurposeCluster("9999999999999999", "9999999999999999999");
+    when(apcConnection.getConnectionContext()).thenReturn(context);
+    when(apcConnection.getSession()).thenReturn(apcSession);
+    when(apcSession.getSessionInfo())
+        .thenReturn(
+            ImmutableSessionInfo.builder()
+                .sessionId("session")
+                .computeResource(cluster)
+                .negotiatedProtocolVersion(42247L)
+                .build());
+    when(apcSession.getConnectionContext()).thenReturn(context);
+    when(apcSession.getComputeResource()).thenReturn(cluster);
+    when(apcSession.getDatabricksClient()).thenReturn(client);
+    when(client.executeStatement(
+            eq("SELECT 7"),
+            eq(cluster),
+            eq(Collections.emptyMap()),
+            eq(StatementType.QUERY),
+            eq(apcSession),
+            any(),
+            any()))
+        .thenReturn(resultSet);
+    DatabricksPreparedStatement statement =
+        new DatabricksPreparedStatement(apcConnection, "SELECT ?");
+    statement.setInt(1, 7);
+
+    try (org.mockito.MockedStatic<TelemetryHelper> telemetry =
+        org.mockito.Mockito.mockStatic(TelemetryHelper.class)) {
+      assertSame(resultSet, statement.executeQuery());
+      telemetry.verify(
+          () ->
+              TelemetryHelper.exportFailureLog(
+                  context, "APC_PARAMETER_DOWNGRADE", "below V8", TelemetryLogLevel.WARN));
+    }
   }
 
   @Test

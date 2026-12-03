@@ -536,6 +536,25 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
+  public void testApcCreateSessionPersistsNegotiatedProtocolVersion() throws Exception {
+    when(apiClient.execute(any(Request.class), eq(CreateSessionResponse.class)))
+        .thenReturn(
+            createSessionResponse()
+                .setNegotiatedProtocolVersion(ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION));
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+
+    ImmutableSessionInfo sessionInfo =
+        databricksSdkClient.createSession(allPurposeCluster, null, null, null);
+
+    assertEquals(
+        ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION,
+        sessionInfo.negotiatedProtocolVersion());
+  }
+
+  @Test
   public void testApcDeleteSessionCarriesBackendComputeOnHttpWire() throws Exception {
     AtomicReference<String> method = new AtomicReference<>();
     AtomicReference<String> rawQuery = new AtomicReference<>();
@@ -1314,20 +1333,20 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testNativeBatchCapabilityIsWarehouseOnly() throws Exception {
+  public void testNativeBatchCapabilityIncludesWarehouseAndAllPurposeCluster() throws Exception {
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
 
     assertTrue(databricksSdkClient.supportsNativeParameterBatching(warehouse));
-    assertFalse(
+    assertTrue(
         databricksSdkClient.supportsNativeParameterBatching(
             new AllPurposeCluster("org", "cluster")));
   }
 
   @Test
-  public void testExecuteStatementBatchRejectsAllPurposeCluster() throws Exception {
+  public void testExecuteStatementBatchRejectsUnsupportedComputeResource() throws Exception {
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
@@ -1340,7 +1359,7 @@ public class DatabricksSdkClientTest {
         () ->
             databricksSdkClient.executeStatementBatch(
                 "INSERT INTO target VALUES (?)",
-                new AllPurposeCluster("org", "cluster"),
+                mock(IDatabricksComputeResource.class),
                 parameterSets,
                 StatementType.UPDATE,
                 null,

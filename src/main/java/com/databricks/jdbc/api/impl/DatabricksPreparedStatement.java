@@ -11,11 +11,13 @@ import static com.databricks.jdbc.common.util.SQLInterpolator.surroundPlaceholde
 import static com.databricks.jdbc.common.util.ValidationUtil.throwErrorIfNull;
 
 import com.databricks.jdbc.common.StatementType;
+import com.databricks.jdbc.common.TelemetryLogLevel;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.exception.*;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +42,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
   private List<BatchParameterSet> batchParameterSets;
   private final boolean interpolateParameters;
   private final int CHUNK_SIZE = 8192;
+  private boolean parameterDowngradeRecorded;
 
   public DatabricksPreparedStatement(DatabricksConnection connection, String sql)
       throws DatabricksValidationException {
@@ -118,6 +121,11 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
       return new long[0];
     }
 
+    if (ApcParameterCapabilities.isParameterDowngrade(connection.getSession())
+        && batchParameterSets.stream().anyMatch(set -> !set.isEmpty())) {
+      recordParameterDowngrade();
+    }
+
     // Delegate batch execution to the dedicated batch executor
     PreparedStatementBatchExecutor batchExecutor =
         new PreparedStatementBatchExecutor(
@@ -129,7 +137,9 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
             new PreparedStatementBatchExecutor.NativeBatchExecutor() {
               @Override
               public boolean isSupported() {
-                return supportsNativeParameterBatching();
+                return ApcParameterCapabilities.isApcSea(connection.getSession())
+                    ? ApcParameterCapabilities.supportsNativeBatch(connection.getSession())
+                    : supportsNativeParameterBatching();
               }
 
               @Override
@@ -247,7 +257,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
     if (x == null) {
       setObject(parameterIndex, null);
     } else {
-      if (this.interpolateParameters) {
+      if (shouldInterpolateParameters()) {
         setObject(parameterIndex, bytesToHex(x), Types.BINARY);
       } else {
         throw new DatabricksSQLFeatureNotSupportedException(
@@ -365,7 +375,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
     checkIfClosed();
     String databricksType = getDatabricksTypeFromSQLType(targetSqlType);
     if (!Objects.equals(databricksType, NULL)) {
-      if (!interpolateParameters
+      if (!shouldInterpolateParameters()
           && (targetSqlType == Types.DECIMAL || targetSqlType == Types.NUMERIC)
           && (x instanceof String || x instanceof Number)) {
         try {
@@ -641,7 +651,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
         bd = BigDecimal.ZERO;
       }
       long integerDigits = (long) bd.precision() - bd.scale();
-      if (!interpolateParameters
+      if (!shouldInterpolateParameters()
           && (scaleOrLength < -38 || scaleOrLength > 38 || integerDigits > 38)) {
         throw new DatabricksSQLException(
             "Invalid DECIMAL/NUMERIC precision or scale for parameter "
@@ -650,7 +660,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
             DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR.name(),
             DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR);
       }
-      if (interpolateParameters
+      if (shouldInterpolateParameters()
           && bd.signum() != 0
           && integerDigits + scaleOrLength > MAX_INTERPOLATED_DECIMAL_DIGITS) {
         throw new DatabricksSQLException(
@@ -665,7 +675,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
           integerDigits < -(long) scaleOrLength
               ? BigDecimal.ZERO.setScale(scaleOrLength)
               : bd.setScale(scaleOrLength, RoundingMode.HALF_UP);
-      if (!interpolateParameters && !isDecimalWithinBounds(bd)) {
+      if (!shouldInterpolateParameters() && !isDecimalWithinBounds(bd)) {
         throw new DatabricksSQLException(
             "Invalid DECIMAL/NUMERIC precision or scale for parameter "
                 + parameterIndex
@@ -940,16 +950,40 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
 
   private DatabricksResultSet interpolateIfRequiredAndExecute(StatementType statementType)
       throws SQLException {
+    boolean interpolate = shouldInterpolateParameters();
+    if (ApcParameterCapabilities.isParameterDowngrade(connection.getSession())
+        && !databricksParameterMetaData.getParameterBindings().isEmpty()) {
+      recordParameterDowngrade();
+    }
     String interpolatedSql =
-        this.interpolateParameters
+        interpolate
             ? interpolateSQL(sql, this.databricksParameterMetaData.getParameterBindings())
             : sql;
 
     Map<Integer, ImmutableSqlParameter> paramMap =
-        this.interpolateParameters
-            ? new HashMap<>()
-            : this.databricksParameterMetaData.getParameterBindings();
+        interpolate ? new HashMap<>() : this.databricksParameterMetaData.getParameterBindings();
     return executeInternal(interpolatedSql, paramMap, statementType);
+  }
+
+  private boolean shouldInterpolateParameters() {
+    return this.interpolateParameters
+        || (ApcParameterCapabilities.isApcSea(connection.getSession())
+            && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession()));
+  }
+
+  private void recordParameterDowngrade() {
+    String reason = ApcParameterCapabilities.downgradeReason(connection.getSession());
+    if (parameterDowngradeRecorded) {
+      LOGGER.debug("APC parameter downgrade: {}", reason);
+      return;
+    }
+    parameterDowngradeRecorded = true;
+    LOGGER.warn("APC parameter downgrade: {}", reason);
+    TelemetryHelper.exportFailureLog(
+        connection.getConnectionContext(),
+        "APC_PARAMETER_DOWNGRADE",
+        reason,
+        TelemetryLogLevel.WARN);
   }
 
   /**
