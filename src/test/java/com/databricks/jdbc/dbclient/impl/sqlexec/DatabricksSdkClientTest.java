@@ -649,6 +649,84 @@ public class DatabricksSdkClientTest {
     assertTrue(waitTimeout == null || waitTimeout.isNull() || "0s".equals(waitTimeout.asText()));
   }
 
+  @ParameterizedTest(name = "cloudFetch={0}, disposition={1}")
+  @CsvSource({"true, INLINE_OR_EXTERNAL_LINKS", "false, INLINE_OR_EXTERNAL_LINKS"})
+  public void testApcNativeMetadataUsesArrowStreamWithConfiguredDisposition(
+      boolean cloudFetchEnabled, String expectedDisposition) throws Exception {
+    useRealJsonSerialization();
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(
+            APC_JDBC_URL + "EnableQueryResultDownload=" + (cloudFetchEnabled ? "1" : "0") + ";",
+            new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.LZ4_FRAME);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
+
+    databricksSdkClient.executeStatement(
+        "SHOW TABLES",
+        allPurposeCluster,
+        Collections.emptyMap(),
+        StatementType.METADATA,
+        session,
+        null,
+        MetadataOperationType.GET_TABLES);
+
+    ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
+    verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
+    JsonNode body = new ObjectMapper().readTree(transportCaptor.getValue().getBodyString());
+    assertEquals("ARROW_STREAM", body.path("format").asText());
+    assertEquals(expectedDisposition, body.path("disposition").asText());
+    assertEquals("LZ4_FRAME", body.path("result_compression").asText());
+  }
+
+  @ParameterizedTest(name = "metadataOperationType={0}")
+  @NullSource
+  @EnumSource(
+      value = MetadataOperationType.class,
+      names = {"GET_PROCEDURES", "GET_PROCEDURE_COLUMNS"})
+  public void testApcSqlBasedMetadataUsesArrowBatch(MetadataOperationType metadataOperationType)
+      throws Exception {
+    useRealJsonSerialization();
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(
+            APC_JDBC_URL + "EnableQueryResultDownload=1;", new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.LZ4_FRAME);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
+
+    databricksSdkClient.executeStatement(
+        "SELECT 1",
+        allPurposeCluster,
+        Collections.emptyMap(),
+        StatementType.METADATA,
+        session,
+        null,
+        metadataOperationType);
+
+    ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
+    verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
+    JsonNode body = new ObjectMapper().readTree(transportCaptor.getValue().getBodyString());
+    assertEquals("ARROW_BATCH", body.path("format").asText());
+    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
+    assertEquals("NONE", body.path("result_compression").asText());
+  }
+
   @Test
   public void testApcExecuteStatementFetchesMissingInitialResult() throws Exception {
     useRealJsonSerialization();
