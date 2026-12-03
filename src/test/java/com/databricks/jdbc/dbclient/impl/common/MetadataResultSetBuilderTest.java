@@ -5,18 +5,36 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.databricks.jdbc.api.impl.DatabricksResultSet;
+import com.databricks.jdbc.api.impl.DatabricksResultSetMetaData;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
+import com.databricks.jdbc.common.Nullable;
+import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThreadContextHolder;
+import com.databricks.jdbc.model.client.thrift.generated.TColumnDesc;
+import com.databricks.jdbc.model.client.thrift.generated.TGetResultSetMetadataResp;
+import com.databricks.jdbc.model.client.thrift.generated.TPrimitiveTypeEntry;
+import com.databricks.jdbc.model.client.thrift.generated.TTableSchema;
+import com.databricks.jdbc.model.client.thrift.generated.TTypeDesc;
+import com.databricks.jdbc.model.client.thrift.generated.TTypeEntry;
+import com.databricks.jdbc.model.client.thrift.generated.TTypeId;
+import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ResultColumn;
+import com.databricks.jdbc.model.core.ResultManifest;
+import com.databricks.jdbc.model.core.ResultSchema;
+import com.databricks.jdbc.model.core.StatementStatus;
+import com.databricks.sdk.service.sql.StatementState;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -319,6 +337,7 @@ public class MetadataResultSetBuilderTest {
     assert metadataResultSetBuilder.getCode("FLOAT") == 6;
     assert metadataResultSetBuilder.getCode("BOOLEAN") == 16;
     assert metadataResultSetBuilder.getCode("DATE") == 91;
+    assert metadataResultSetBuilder.getCode("TIME") == 92;
     assert metadataResultSetBuilder.getCode("TIMESTAMP_NTZ") == 93;
     assert metadataResultSetBuilder.getCode("TIMESTAMP") == 93;
     assert metadataResultSetBuilder.getCode("DECIMAL") == 3;
@@ -1138,5 +1157,173 @@ public class MetadataResultSetBuilderTest {
         Arguments.of("VARCHAR(255)"),
         Arguments.of("DECIMAL(10,2)"),
         Arguments.of("TIMESTAMP"));
+  }
+
+  /** Backend, TIME type text, COLUMN_SIZE (length of the string form), DECIMAL_DIGITS. */
+  private static Stream<Arguments> timeColumnTypes() {
+    return Stream.of("thrift", "sea")
+        .flatMap(
+            backend ->
+                Stream.of(
+                    Arguments.of(backend, "TIME(0)", 8, 0),
+                    Arguments.of(backend, "TIME(3)", 12, 3),
+                    Arguments.of(backend, "TIME(6)", 15, 6),
+                    Arguments.of(backend, "TIME", 15, 6)));
+  }
+
+  @ParameterizedTest(name = "{0} {1}")
+  @MethodSource("timeColumnTypes")
+  void getColumnsDescribesTimeColumnsAsResultSetMetaDataDoes(
+      String backend, String typeText, int columnSize, int decimalDigits) throws SQLException {
+    try (DatabricksResultSet columns =
+        "thrift".equals(backend)
+            ? metadataResultSetBuilder.getColumnsResult(List.of(thriftGetColumnsRow(typeText)))
+            : metadataResultSetBuilder.getColumnsResult(seaShowColumnsResult(typeText))) {
+      assertTrue(columns.next());
+      assertEquals(Types.TIME, columns.getInt("DATA_TYPE"));
+      assertEquals("TIME", columns.getString("TYPE_NAME"));
+      assertEquals(columnSize, columns.getInt("COLUMN_SIZE"));
+      assertEquals(decimalDigits, columns.getInt("DECIMAL_DIGITS"));
+      // As for DATE and TIMESTAMP: the code repeats and BUFFER_LENGTH is getSizeInBytes(TIME).
+      assertEquals(Types.TIME, columns.getInt("SQL_DATA_TYPE"));
+      assertEquals(Types.TIME, columns.getInt("SQL_DATETIME_SUB"));
+      assertEquals(6, columns.getInt("BUFFER_LENGTH"));
+
+      for (ResultSetMetaData query : timeQueryMetadata(typeText)) {
+        assertEquals(query.getColumnType(1), columns.getInt("DATA_TYPE"));
+        assertEquals(query.getPrecision(1), columns.getInt("COLUMN_SIZE"));
+        assertEquals(query.getColumnDisplaySize(1), columns.getInt("COLUMN_SIZE"));
+        assertEquals(query.getScale(1), columns.getInt("DECIMAL_DIGITS"));
+      }
+      assertFalse(columns.next());
+    }
+  }
+
+  /** A Thrift GetColumns row as the server sends it for a TIME column; other cells are null. */
+  private static List<Object> thriftGetColumnsRow(String typeText) {
+    List<Object> row = new ArrayList<>(Collections.nCopies(COLUMN_COLUMNS.size() - 1, null));
+    row.set(COLUMN_COLUMNS.indexOf(DATA_TYPE_COLUMN), Types.OTHER);
+    row.set(COLUMN_COLUMNS.indexOf(COLUMN_TYPE_COLUMN), typeText);
+    row.set(COLUMN_COLUMNS.indexOf(NULLABLE_COLUMN), 1);
+    row.set(COLUMN_COLUMNS.indexOf(ORDINAL_POSITION_COLUMN), 0);
+    return row;
+  }
+
+  /** A SHOW COLUMNS result (SEA's getColumns source) as the server sends it for a TIME column. */
+  private static DatabricksResultSet seaShowColumnsResult(String typeText) {
+    return inlineResult(
+        List.of(
+            "col_name",
+            "catalogName",
+            "namespace",
+            "tableName",
+            "columnType",
+            "columnSize",
+            "decimalDigits",
+            "radix",
+            "isNullable",
+            "remarks",
+            "ordinalPosition",
+            "isAutoIncrement",
+            "isGenerated",
+            "charOctetLength"),
+        Set.of("columnSize", "decimalDigits", "radix", "ordinalPosition", "charOctetLength"),
+        Arrays.asList(
+            "c", "peco", "default", "t", typeText, null, null, null, "true", null, 1, null, null,
+            null));
+  }
+
+  @Test
+  void getProcedureColumnsReportsTimeParametersAsTime() throws SQLException {
+    // information_schema.parameters reports data_type TIME without precision for TIME(p).
+    DatabricksResultSet parameters =
+        inlineResult(
+            List.of(
+                "specific_catalog",
+                "specific_schema",
+                "specific_name",
+                "parameter_name",
+                "parameter_mode",
+                "is_result",
+                "data_type",
+                "numeric_precision",
+                "numeric_precision_radix",
+                "numeric_scale",
+                "character_maximum_length",
+                "character_octet_length",
+                "ordinal_position",
+                "parameter_default",
+                "comment"),
+            Set.of(
+                "numeric_precision",
+                "numeric_precision_radix",
+                "numeric_scale",
+                "character_maximum_length",
+                "character_octet_length",
+                "ordinal_position"),
+            Arrays.asList(
+                "peco", "default", "p", "t", "IN", "NO", "TIME", null, null, null, null, null, 0,
+                null, null));
+    try (DatabricksResultSet columns =
+        metadataResultSetBuilder.getProcedureColumnsResult(parameters)) {
+      assertTrue(columns.next());
+      assertEquals(Types.TIME, columns.getInt("DATA_TYPE"));
+      assertEquals("TIME", columns.getString("TYPE_NAME"));
+    }
+  }
+
+  private static DatabricksResultSet inlineResult(
+      List<String> names, Set<String> integerNames, List<Object> row) {
+    return new DatabricksResultSet(
+        new StatementStatus().setState(StatementState.SUCCEEDED),
+        new StatementId("inline-metadata"),
+        names,
+        names.stream()
+            .map(name -> integerNames.contains(name) ? "INT" : "STRING")
+            .collect(Collectors.toList()),
+        names.stream()
+            .map(name -> integerNames.contains(name) ? Types.INTEGER : Types.VARCHAR)
+            .collect(Collectors.toList()),
+        Collections.nCopies(names.size(), 0),
+        Collections.nCopies(names.size(), Nullable.NULLABLE),
+        List.of(row),
+        StatementType.METADATA);
+  }
+
+  /** ResultSetMetaData for a query column of the same TIME type, from Thrift and from SEA. */
+  private static List<ResultSetMetaData> timeQueryMetadata(String typeText) {
+    IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
+    TColumnDesc thriftColumn =
+        new TColumnDesc()
+            .setColumnName("c")
+            .setPosition(0)
+            .setTypeDesc(
+                new TTypeDesc()
+                    .setTypes(
+                        Collections.singletonList(
+                            TTypeEntry.primitiveEntry(
+                                new TPrimitiveTypeEntry(TTypeId.STRING_TYPE)))));
+    ResultSetMetaData thrift =
+        new DatabricksResultSetMetaData(
+            new StatementId("time"),
+            new TGetResultSetMetadataResp()
+                .setSchema(new TTableSchema().setColumns(Collections.singletonList(thriftColumn))),
+            1,
+            1,
+            Collections.singletonList(typeText),
+            context);
+    ResultSetMetaData sea =
+        new DatabricksResultSetMetaData(
+            new StatementId("time"),
+            new ResultManifest()
+                .setSchema(
+                    new ResultSchema()
+                        .setColumnCount(1L)
+                        .setColumns(
+                            Collections.singletonList(
+                                new ColumnInfo().setName("c").setTypeText(typeText)))),
+            false,
+            context);
+    return List.of(thrift, sea);
   }
 }
