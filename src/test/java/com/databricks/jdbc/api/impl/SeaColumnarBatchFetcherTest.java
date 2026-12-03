@@ -76,6 +76,34 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
+  void rejectsColumnarDataMixedWithOtherPayloads() {
+    ResultData withAttachment = page(strings("a"));
+    withAttachment.setAttachment(new byte[] {1});
+    assertInvalidState(
+        constructionFailure(withAttachment, manifest(1L)), "Unexpected non-columnar payload");
+    assertInvalidState(
+        constructionFailure(
+            page(strings("a")).setArrowBatches(java.util.Collections.emptyList()), manifest(1L)),
+        "Unexpected non-columnar payload");
+    assertInvalidState(
+        constructionFailure(
+            page(strings("a")).setDataArray(java.util.Collections.emptyList()), manifest(1L)),
+        "Unexpected non-columnar payload");
+    assertInvalidState(
+        constructionFailure(
+            page(strings("a")).setExternalLinks(java.util.Collections.emptyList()), manifest(1L)),
+        "Unexpected non-columnar payload");
+  }
+
+  @Test
+  void rejectsNonColumnarPayloadWithoutColumnarData() {
+    assertInvalidState(
+        constructionFailure(
+            new ResultData().setDataArray(java.util.Collections.emptyList()), manifest(1L)),
+        "Unexpected non-columnar payload");
+  }
+
+  @Test
   void rejectsColumnCountMismatchWithManifest() {
     assertInvalidState(
         constructionFailure(page(strings("a"), strings("b")), manifest(1L)),
