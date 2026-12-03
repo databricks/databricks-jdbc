@@ -90,7 +90,7 @@ class TimeArrowBatchTest {
           assertEquals(
               Timestamp.valueOf(time.atDate(java.time.LocalDate.of(1970, 1, 1))),
               result.getObject(1, Timestamp.class));
-          assertEquals(text, read(result.getCharacterStream(1)));
+          assertEquals(text, TimeFixtures.read(result.getCharacterStream(1)));
           assertEquals(
               text, new String(result.getAsciiStream(1).readAllBytes(), StandardCharsets.US_ASCII));
           assertInstanceOf(Time.class, result.getObject(1));
@@ -308,12 +308,5 @@ class TimeArrowBatchTest {
         check.run(result);
       }
     }
-  }
-
-  private static String read(java.io.Reader reader) throws Exception {
-    StringBuilder text = new StringBuilder();
-    int c;
-    while ((c = reader.read()) != -1) text.append((char) c);
-    return text.toString();
   }
 }

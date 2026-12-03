@@ -27,11 +27,14 @@ import org.apache.arrow.vector.types.DateUnit;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DatabricksTypeUtilTest {
   @Test
@@ -336,7 +339,9 @@ class DatabricksTypeUtilTest {
             Map.entry(Types.STRUCT, DatabricksTypeUtil.STRUCT),
             Map.entry(Types.SMALLINT, DatabricksTypeUtil.SMALLINT),
             Map.entry(Types.TINYINT, DatabricksTypeUtil.TINYINT),
-            Map.entry(Types.BIT, DatabricksTypeUtil.BOOLEAN));
+            Map.entry(Types.BIT, DatabricksTypeUtil.BOOLEAN),
+            // TIME parameters are not supported, so TIME has no Databricks parameter type.
+            Map.entry(Types.TIME, DatabricksTypeUtil.NULL));
 
     expectedMappings.forEach(
         (sqlType, expectedType) ->
@@ -594,5 +599,23 @@ class DatabricksTypeUtilTest {
     // Non-string / null
     assertNull(DatabricksTypeUtil.recoverStringType("INT"));
     assertNull(DatabricksTypeUtil.recoverStringType(null));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"TIME(6", "TIME()", "TIME(x)", "TIME(-1)", "TIME(99)"})
+  void malformedTimePrecisionUsesDefaultScale(String type) {
+    assertArrayEquals(new int[] {15, 6}, DatabricksTypeUtil.getTimePrecisionAndScale(type), type);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "SECOND,32,TIME(0)",
+    "MILLISECOND,32,TIME(3)",
+    "MICROSECOND,64,TIME(6)",
+    "NANOSECOND,64,TIME(9)"
+  })
+  void arrowTimeTypeTextUsesTheUnitScale(TimeUnit unit, int bitWidth, String expected) {
+    Field field = new Field("clock", FieldType.nullable(new ArrowType.Time(unit, bitWidth)), null);
+    assertEquals(expected, DatabricksTypeUtil.getArrowTypeText(field));
   }
 }
