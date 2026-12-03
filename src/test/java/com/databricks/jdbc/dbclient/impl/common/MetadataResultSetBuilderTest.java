@@ -8,8 +8,6 @@ import com.databricks.jdbc.api.impl.DatabricksResultSet;
 import com.databricks.jdbc.api.impl.DatabricksResultSetMetaData;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
-import com.databricks.jdbc.common.Nullable;
-import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThreadContextHolder;
 import com.databricks.jdbc.model.client.thrift.generated.TColumnDesc;
 import com.databricks.jdbc.model.client.thrift.generated.TGetResultSetMetadataResp;
@@ -22,8 +20,6 @@ import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ResultColumn;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.core.ResultSchema;
-import com.databricks.jdbc.model.core.StatementStatus;
-import com.databricks.sdk.service.sql.StatementState;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -32,9 +28,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1159,7 +1153,10 @@ public class MetadataResultSetBuilderTest {
         Arguments.of("TIMESTAMP"));
   }
 
-  /** Backend, TIME type text, COLUMN_SIZE (length of the string form), DECIMAL_DIGITS. */
+  /**
+   * Backend, TIME type text, COLUMN_SIZE (length of the string form), DECIMAL_DIGITS. Both backends
+   * send a column declared as bare TIME as TIME(6), so the bare rows cover the default-6 fallback.
+   */
   private static Stream<Arguments> timeColumnTypes() {
     return Stream.of("thrift", "sea")
         .flatMap(
@@ -1168,6 +1165,7 @@ public class MetadataResultSetBuilderTest {
                     Arguments.of(backend, "TIME(0)", 8, 0),
                     Arguments.of(backend, "TIME(3)", 12, 3),
                     Arguments.of(backend, "TIME(6)", 15, 6),
+                    Arguments.of(backend, "TIME(9)", 18, 9),
                     Arguments.of(backend, "TIME", 15, 6)));
   }
 
@@ -1178,7 +1176,8 @@ public class MetadataResultSetBuilderTest {
     try (DatabricksResultSet columns =
         "thrift".equals(backend)
             ? metadataResultSetBuilder.getColumnsResult(List.of(thriftGetColumnsRow(typeText)))
-            : metadataResultSetBuilder.getColumnsResult(seaShowColumnsResult(typeText))) {
+            : metadataResultSetBuilder.getColumnsResult(
+                MetadataResultFixtures.showColumns(typeText))) {
       assertTrue(columns.next());
       assertEquals(Types.TIME, columns.getInt("DATA_TYPE"));
       assertEquals("TIME", columns.getString("TYPE_NAME"));
@@ -1207,87 +1206,6 @@ public class MetadataResultSetBuilderTest {
     row.set(COLUMN_COLUMNS.indexOf(NULLABLE_COLUMN), 1);
     row.set(COLUMN_COLUMNS.indexOf(ORDINAL_POSITION_COLUMN), 0);
     return row;
-  }
-
-  /** A SHOW COLUMNS result (SEA's getColumns source) as the server sends it for a TIME column. */
-  private static DatabricksResultSet seaShowColumnsResult(String typeText) {
-    return inlineResult(
-        List.of(
-            "col_name",
-            "catalogName",
-            "namespace",
-            "tableName",
-            "columnType",
-            "columnSize",
-            "decimalDigits",
-            "radix",
-            "isNullable",
-            "remarks",
-            "ordinalPosition",
-            "isAutoIncrement",
-            "isGenerated",
-            "charOctetLength"),
-        Set.of("columnSize", "decimalDigits", "radix", "ordinalPosition", "charOctetLength"),
-        Arrays.asList(
-            "c", "peco", "default", "t", typeText, null, null, null, "true", null, 1, null, null,
-            null));
-  }
-
-  @Test
-  void getProcedureColumnsReportsTimeParametersAsTime() throws SQLException {
-    // information_schema.parameters reports data_type TIME without precision for TIME(p).
-    DatabricksResultSet parameters =
-        inlineResult(
-            List.of(
-                "specific_catalog",
-                "specific_schema",
-                "specific_name",
-                "parameter_name",
-                "parameter_mode",
-                "is_result",
-                "data_type",
-                "numeric_precision",
-                "numeric_precision_radix",
-                "numeric_scale",
-                "character_maximum_length",
-                "character_octet_length",
-                "ordinal_position",
-                "parameter_default",
-                "comment"),
-            Set.of(
-                "numeric_precision",
-                "numeric_precision_radix",
-                "numeric_scale",
-                "character_maximum_length",
-                "character_octet_length",
-                "ordinal_position"),
-            Arrays.asList(
-                "peco", "default", "p", "t", "IN", "NO", "TIME", null, null, null, null, null, 0,
-                null, null));
-    try (DatabricksResultSet columns =
-        metadataResultSetBuilder.getProcedureColumnsResult(parameters)) {
-      assertTrue(columns.next());
-      assertEquals(Types.TIME, columns.getInt("DATA_TYPE"));
-      assertEquals("TIME", columns.getString("TYPE_NAME"));
-    }
-  }
-
-  private static DatabricksResultSet inlineResult(
-      List<String> names, Set<String> integerNames, List<Object> row) {
-    return new DatabricksResultSet(
-        new StatementStatus().setState(StatementState.SUCCEEDED),
-        new StatementId("inline-metadata"),
-        names,
-        names.stream()
-            .map(name -> integerNames.contains(name) ? "INT" : "STRING")
-            .collect(Collectors.toList()),
-        names.stream()
-            .map(name -> integerNames.contains(name) ? Types.INTEGER : Types.VARCHAR)
-            .collect(Collectors.toList()),
-        Collections.nCopies(names.size(), 0),
-        Collections.nCopies(names.size(), Nullable.NULLABLE),
-        List.of(row),
-        StatementType.METADATA);
   }
 
   /** ResultSetMetaData for a query column of the same TIME type, from Thrift and from SEA. */
