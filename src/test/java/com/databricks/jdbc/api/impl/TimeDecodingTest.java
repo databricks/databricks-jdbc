@@ -332,13 +332,16 @@ class TimeDecodingTest {
   }
 
   /**
-   * getTime(column, UTC Calendar) returns the value's clock as milliseconds on 1970-01-01, in JVM
-   * zones ahead of, at and behind UTC. "text" rows are values without an offset; "arrow" rows are
-   * TIMESTAMP values sent in a UTC session. A value with milliseconds whose time of day in the JVM
-   * zone is earlier than that zone's UTC offset on 1970-01-01 is right when dated after 1970-01-01.
-   * Earlier values with milliseconds, which fall before the epoch when read in the JVM zone (such
-   * as 1970-01-01 00:30:00.123456 in Asia/Tokyo), are still one second early in {@code
-   * TimestampConverter.toTime}; their rows expect that.
+   * getTime(column, UTC Calendar) returns the clock of {@code getTimestamp(column)} as milliseconds
+   * on 1970-01-01, in JVM zones ahead of, at and behind UTC. "text" rows are values without an
+   * offset; "arrow" rows are TIMESTAMP values sent in a UTC session, and on Arrow the Timestamp's
+   * fields hold the session wall clock, so those rows follow the same rule as text.
+   *
+   * <p>The rule: a value with milliseconds keeps its second when {@code getTimestamp(column)} is
+   * dated after 1970-01-01 and its time of day is earlier than the JVM zone's UTC offset on
+   * 1970-01-01, although its Time is then before the epoch. Values with milliseconds whose {@code
+   * getTimestamp(column)} is before the epoch (such as 1970-01-01 00:30:00.123456 in Asia/Tokyo)
+   * are still one second early in {@code TimestampConverter.toTime}; their rows expect that.
    */
   static Stream<Arguments> calendarTimes() {
     Map<String, String> epoch = new LinkedHashMap<>();
@@ -368,7 +371,10 @@ class TimeDecodingTest {
       {"Asia/Tokyo", "1970-01-01 00:30:00.123456", "1000"},
       {"Asia/Tokyo", "1970-01-01 08:59:59.123", "1000"},
       {"Asia/Tokyo", "1970-01-02 00:30:00.123", "0"},
+      // As Arrow TIMESTAMP this is 01:02:03.123Z, 10:02 in Tokyo; getTimestamp reads 01:02:03.123.
       {"Asia/Tokyo", "2024-01-02 01:02:03.123", "0"},
+      // A fraction below one millisecond: getTime keeps no fraction, so this was never early.
+      {"Asia/Tokyo", "2024-01-02 01:02:03.000456", "0"},
       {"Asia/Tokyo", "2024-01-02 12:00:00.250", "0"},
       // UTC-10:40 on 1970-01-01, so values after 1970 are never early there.
       {"Pacific/Kiritimati", "2024-01-02 01:02:03.123", "0"}

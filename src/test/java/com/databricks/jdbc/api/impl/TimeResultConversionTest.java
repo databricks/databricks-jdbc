@@ -21,6 +21,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -263,28 +265,41 @@ class TimeResultConversionTest {
 
   static Stream<Arguments> timeTypeMapTargets() {
     List<Arguments> cases = new ArrayList<>();
-    for (Class<?> target :
+    List<Class<?>> javaTimeTargets =
         Arrays.asList(
-            Time.class,
-            String.class,
             LocalTime.class,
             LocalDate.class,
             LocalDateTime.class,
             Instant.class,
-            OffsetDateTime.class)) {
-      for (boolean complex : new boolean[] {false, true}) {
-        cases.add(Arguments.of(target, complex));
+            OffsetDateTime.class,
+            OffsetTime.class,
+            ZonedDateTime.class);
+    for (boolean complex : new boolean[] {false, true}) {
+      for (Class<?> target : Arrays.asList(Time.class, String.class)) {
+        cases.add(Arguments.of("TIME", target, complex));
+      }
+      for (Class<?> target : javaTimeTargets) {
+        cases.add(Arguments.of("TIME", target, complex));
+      }
+      for (String key : Arrays.asList("time", " TIME ")) {
+        for (Class<?> target : Arrays.asList(LocalTime.class, LocalDate.class, OffsetTime.class)) {
+          cases.add(Arguments.of(key, target, complex));
+        }
       }
     }
     return cases.stream();
   }
 
-  /** String and LocalTime map as requested; other targets, including java.time ones, get Time. */
-  @ParameterizedTest(name = "{0} complex={1}")
+  /**
+   * String and LocalTime map as requested; Time and every other java.time class get Time. Keys
+   * match java.time classes as in nested type maps: trimmed and case-insensitively.
+   */
+  @ParameterizedTest(name = "\"{0}\" -> {1} complex={2}")
   @MethodSource("timeTypeMapTargets")
-  void timeTypeMapTargetsConvertValues(Class<?> target, boolean complex) throws Exception {
+  void timeTypeMapTargetsConvertValues(String key, Class<?> target, boolean complex)
+      throws Exception {
     String clock = "09:15:00.123456";
-    Map<String, Class<?>> mapping = Collections.singletonMap("TIME", target);
+    Map<String, Class<?>> mapping = Collections.singletonMap(key, target);
     try (DatabricksResultSet result = TimeFixtures.inlineResult("TIME(6)", clock, false, complex)) {
       assertTrue(result.next());
       Object mapped = result.getObject(1, mapping);

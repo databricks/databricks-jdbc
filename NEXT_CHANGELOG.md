@@ -32,7 +32,7 @@
 - Bind region-based `ZonedDateTime` values as TIMESTAMP using their offset without the unsupported region suffix; other target types retain their original text.
 - Include zero seconds in whole-minute `OffsetDateTime` and `ZonedDateTime` TIMESTAMP binds so midnight and truncated values round-trip.
 - Escape quotes in non-String values interpolated as DATE or TIMESTAMP parameters.
-- `getTime(column, Calendar)` no longer returns TIMESTAMP and TIMESTAMP_NTZ values one second early when they have milliseconds, their date in the JVM time zone is after 1970-01-01, and their time of day in the JVM time zone is earlier than that zone's UTC offset on 1970-01-01 (for example TIMESTAMP_NTZ 2024-01-02 01:02:03.123 with the JVM in Asia/Tokyo).
+- `getTime(column, Calendar)` no longer returns some TIMESTAMP and TIMESTAMP_NTZ values with fractional seconds one second early when the JVM time zone is ahead of UTC.
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.

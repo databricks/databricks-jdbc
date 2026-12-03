@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -494,6 +495,26 @@ public class JavaTimeConverterTest {
     assertEquals(LocalDate.class, JavaTimeConverter.findJavaTimeMapping(typeMap, "Date"));
     assertNull(JavaTimeConverter.findJavaTimeMapping(typeMap, "TIMESTAMP_NTZ"));
     assertNull(JavaTimeConverter.findJavaTimeMapping(typeMap, null));
+  }
+
+  @Test
+  public void testMapsTimeToOtherJavaTimeType() {
+    java.util.Map<String, Class<?>> typeMap = new java.util.HashMap<>();
+    typeMap.put(" time ", OffsetTime.class);
+    typeMap.put("TIMESTAMP", OffsetTime.class);
+    typeMap.put(null, LocalDate.class);
+    typeMap.put("DATE", null);
+    assertTrue(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, "TIME"));
+    assertTrue(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, "TIME(6)"));
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, "TIMESTAMP"));
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, null));
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(null, "TIME"));
+    for (Class<?> type : new Class<?>[] {LocalTime.class, String.class, int.class}) {
+      assertFalse(
+          JavaTimeConverter.mapsTimeToOtherJavaTimeType(
+              java.util.Collections.singletonMap("TIME", type), "TIME"),
+          type.getName());
+    }
   }
 
   @Test

@@ -277,17 +277,50 @@ public final class JavaTimeConverter {
    * @return the mapped {@code java.time} class, or null
    */
   public static Class<?> findJavaTimeMapping(Map<String, Class<?>> typeMap, String typeName) {
+    boolean isTime = com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType(typeName);
+    return findMapping(
+        typeMap,
+        typeName,
+        type -> isTime ? type == java.time.LocalTime.class : isJavaTimeType(type));
+  }
+
+  /**
+   * Returns true if a JDBC type map assigns a TIME type name a {@code java.time} class other than
+   * {@code LocalTime}, with the key matching of {@link #findJavaTimeMapping}. Such mappings read
+   * the default {@code java.sql.Time}, as they do for nested TIME values.
+   *
+   * @param typeMap a JDBC type map, may be null
+   * @param typeName the column type name, may be null
+   * @return true for a TIME type name mapped to another {@code java.time} class
+   */
+  public static boolean mapsTimeToOtherJavaTimeType(
+      Map<String, Class<?>> typeMap, String typeName) {
+    return com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType(typeName)
+        && findMapping(
+                typeMap,
+                typeName,
+                type ->
+                    type != java.time.LocalTime.class
+                        && type.getPackage() != null
+                        && "java.time".equals(type.getPackage().getName()))
+            != null;
+  }
+
+  /** Keys match trimmed and case-insensitively; {@code TIME} also matches any TIME type name. */
+  private static Class<?> findMapping(
+      Map<String, Class<?>> typeMap,
+      String typeName,
+      java.util.function.Predicate<Class<?>> accepts) {
     if (typeMap == null || typeName == null) {
       return null;
     }
     boolean isTime = com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType(typeName);
     for (Map.Entry<String, Class<?>> entry : typeMap.entrySet()) {
       if (entry.getKey() != null
+          && entry.getValue() != null
           && (entry.getKey().trim().equalsIgnoreCase(typeName.trim())
               || (isTime && entry.getKey().trim().equalsIgnoreCase("TIME")))
-          && (isTime
-              ? entry.getValue() == java.time.LocalTime.class
-              : isJavaTimeType(entry.getValue()))) {
+          && accepts.test(entry.getValue())) {
         return entry.getValue();
       }
     }
