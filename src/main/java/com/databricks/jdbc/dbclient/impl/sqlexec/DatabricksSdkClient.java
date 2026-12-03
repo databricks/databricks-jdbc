@@ -593,14 +593,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     StatementType statementType = StatementType.SQL;
     ExecuteStatementRequest request =
         getRequest(
-            statementType,
-            sql,
-            computeResource,
-            session,
-            parameters,
-            parentStatement,
-            null,
-            true);
+            statementType, sql, computeResource, session, parameters, parentStatement, null, true);
     ExecuteStatementResponse response;
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
     boolean realtimeSession = sessionInfo != null && sessionInfo.realtimeSession();
@@ -1034,9 +1027,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
         arrowEnabled && connectionContext.isBoundedSeaApiEnabled() && !cloudFetch;
     Format format;
     Disposition disposition;
-    if (isApc
-        && metadataOperationType != null
-        && metadataOperationType.isThriftNativeSupported()) {
+    if (isApc && metadataOperationType != null && metadataOperationType.isThriftNativeSupported()) {
       format = Format.ARROW_STREAM;
       disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (isApc) {
