@@ -101,8 +101,10 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
             || page.getArrowBatches() != null
             || page.getDataArray() != null
             || page.getExternalLinks() != null;
-    if (columnarData == null
-        && (hasUnexpectedPayload || (page.getRowCount() != null && page.getRowCount() != 0))) {
+    if (hasUnexpectedPayload) {
+      throw invalid("Unexpected non-columnar payload in SEA result page " + expectedChunkIndex);
+    }
+    if (columnarData == null && page.getRowCount() != null && page.getRowCount() != 0) {
       throw invalid("Missing columnar_data in SEA result page " + expectedChunkIndex);
     }
     if (columnarData == null) {
@@ -156,8 +158,7 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
     return new TFetchResultsResp().setResults(rowSet).setHasMoreRows(nextChunkIndex != null);
   }
 
-  private void validateSchema(
-      ColumnarRowView rowView, ColumnarData columnarData, ResultData page)
+  private void validateSchema(ColumnarRowView rowView, ColumnarData columnarData, ResultData page)
       throws DatabricksSQLException {
     boolean emptyPage =
         (columnarData.getColumns() == null || columnarData.getColumns().isEmpty())
