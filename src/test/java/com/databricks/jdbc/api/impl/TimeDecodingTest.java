@@ -318,9 +318,13 @@ class TimeDecodingTest {
   }
 
   /**
-   * JVM zones ahead of, at and behind UTC. TIMESTAMP values are at or after the epoch; the last one
-   * is 123 ms after it in each zone. Earlier TIMESTAMP values still lose a second in {@code
-   * TimestampConverter.toTime}.
+   * getTime(column, UTC Calendar) returns the value's clock as milliseconds on 1970-01-01, in JVM
+   * zones ahead of, at and behind UTC. "text" rows are SEA JSON values; "arrow" rows are TIMESTAMP
+   * values sent in a UTC session. A value with milliseconds whose time of day is earlier than the
+   * JVM zone's UTC offset on 1970-01-01 is right when dated after 1970-01-01. Earlier values with
+   * milliseconds, which fall before the epoch when read in the JVM zone (such as 1970-01-01
+   * 00:30:00.123456 in Asia/Tokyo), are still one second early in {@code
+   * TimestampConverter.toTime}; their rows expect that.
    */
   static Stream<Arguments> calendarTimes() {
     Map<String, String> epoch = new LinkedHashMap<>();
@@ -331,29 +335,50 @@ class TimeDecodingTest {
     for (Map.Entry<String, String> zone : epoch.entrySet()) {
       for (String clock :
           Arrays.asList("00:00:00", "01:02:03.123", "00:30:00.5", "12:00:00.250", "23:59:59.999")) {
-        cases.add(Arguments.of(zone.getKey(), "TIME(6)", clock));
+        cases.add(Arguments.of(zone.getKey(), "text", "TIME(6)", clock, 0));
       }
       for (String type : Arrays.asList("TIMESTAMP", "TIMESTAMP_NTZ")) {
         for (String clock : Arrays.asList("01:02:03.123", "00:30:00.5", "12:00:00.250")) {
-          cases.add(Arguments.of(zone.getKey(), type, "2024-01-02 " + clock));
+          cases.add(Arguments.of(zone.getKey(), "text", type, "2024-01-02 " + clock, 0));
         }
-        cases.add(Arguments.of(zone.getKey(), type, zone.getValue()));
+        cases.add(Arguments.of(zone.getKey(), "text", type, zone.getValue(), 0));
       }
       for (String type : Arrays.asList("TIME(6)", "TIMESTAMP", "TIMESTAMP_NTZ")) {
-        cases.add(Arguments.of(zone.getKey(), type, null));
+        cases.add(Arguments.of(zone.getKey(), "text", type, null, 0));
       }
     }
+    String[][] boundaries = {
+      {"UTC", "1970-01-01 00:30:00.123456", "0"},
+      {"UTC", "1969-12-31 23:30:00.123", "1000"},
+      {"America/Los_Angeles", "1970-01-01 00:30:00.123456", "0"},
+      {"Asia/Tokyo", "1970-01-01 00:30:00.123456", "1000"},
+      {"Asia/Tokyo", "1970-01-01 08:59:59.123", "1000"},
+      {"Asia/Tokyo", "1970-01-02 00:30:00.123", "0"},
+      {"Asia/Tokyo", "2024-01-02 01:02:03.123", "0"},
+      {"Asia/Tokyo", "2024-01-02 12:00:00.250", "0"},
+      // UTC-10:40 on 1970-01-01, so its clocks were never early.
+      {"Pacific/Kiritimati", "2024-01-02 01:02:03.123", "0"}
+    };
+    for (String[] row : boundaries) {
+      int early = Integer.parseInt(row[2]);
+      cases.add(Arguments.of(row[0], "arrow", "TIMESTAMP", row[1], early));
+      cases.add(Arguments.of(row[0], "text", "TIMESTAMP_NTZ", row[1], early));
+    }
+    cases.add(Arguments.of("UTC", "arrow", "TIMESTAMP", null, 0));
     return cases.stream();
   }
 
-  @ParameterizedTest(name = "{0} {1} {2}")
+  @ParameterizedTest(name = "{0} {1} {2} {3} early={4}")
   @MethodSource("calendarTimes")
-  void getTimeWithCalendarKeepsMilliseconds(String zone, String type, String value)
-      throws Exception {
+  void getTimeWithCalendarKeepsMilliseconds(
+      String zone, String source, String type, String value, int early) throws Exception {
     TimeZone original = TimeZone.getDefault();
     try {
       TimeZone.setDefault(TimeZone.getTimeZone(zone));
-      try (DatabricksResultSet result = TimeFixtures.inlineResult(type, value, false, false)) {
+      try (DatabricksResultSet result =
+          source.equals("arrow")
+              ? TimeFixtures.arrowTimestampResult("Etc/UTC", value)
+              : TimeFixtures.inlineResult(type, value, false, false)) {
         assertTrue(result.next());
         Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
         long unchanged = calendar.getTimeInMillis();
@@ -362,7 +387,7 @@ class TimeDecodingTest {
           assertNull(result.getTime("clock", calendar));
         } else {
           String clock = value.substring(value.indexOf(' ') + 1);
-          long expected = LocalTime.parse(clock).toNanoOfDay() / 1_000_000;
+          long expected = LocalTime.parse(clock).toNanoOfDay() / 1_000_000 - early;
           assertEquals(expected, result.getTime(1, calendar).getTime());
           assertEquals(expected, result.getTime("clock", calendar).getTime());
         }
