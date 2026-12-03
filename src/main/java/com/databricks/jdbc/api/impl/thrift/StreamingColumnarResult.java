@@ -175,8 +175,8 @@ public class StreamingColumnarResult implements IExecutionResult {
     if (currentBatch != null && currentBatchRowIndex >= batchRowCount) {
 
       // Try to move to next batch
-      if (provider.hasNextBatch()) {
-        provider.nextBatch();
+      // nextBatch() skips and releases empty batches; false means no non-empty batch remains.
+      if (provider.hasNextBatch() && provider.nextBatch()) {
         currentBatch = provider.getCurrentBatch();
         currentBatchRowIndex = 0;
 

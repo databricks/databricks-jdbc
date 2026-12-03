@@ -444,7 +444,8 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     if (!hasNext) {
       stopHeartbeat();
-      if (usesExhaustionForCursorState()) {
+      // An empty result is never AFTER last (JDBC), so only mark exhaustion once a row was visited.
+      if (usesExhaustionForCursorState() && executionResult.getCurrentRow() >= 0) {
         streamingSeaResultExhausted = true;
       }
     }
@@ -1124,6 +1125,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     if (maxRowsLimit > 0 && rowsReturned >= maxRowsLimit) {
       return true;
     }
+    // Exhausted cursors keep their final row index; after next() returns false they are AFTER last.
+    if (usesExhaustionForCursorState() && streamingSeaResultExhausted) {
+      return false;
+    }
     if (executionResult instanceof LazyThriftResult
         || executionResult instanceof StreamingColumnarResult
         || executionResult instanceof ColumnarDataResult
@@ -1178,6 +1183,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     checkIfClosed();
     // JDBC spec: getRow() returns 0 when cursor is not on a valid row (after last)
     if (truncatedByMaxRows) {
+      return 0;
+    }
+    // Exhausted cursors keep their final row index; after next() returns false they are AFTER last.
+    if (usesExhaustionForCursorState() && streamingSeaResultExhausted) {
       return 0;
     }
     return (int) executionResult.getCurrentRow() + 1;
