@@ -43,9 +43,9 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   `on_wait_timeout` ignored; `statements` (batch commands) unsupported; SQL text ≤ 16 MB.
   Non-OSS-JDBC clients are rejected.
   - Non-metadata results: `format=ARROW_BATCH` (bare Arrow record batches, no schema header).
-  Schema is reconstructed from `manifest.schema` (`ColumnInfo` with `type_text`/`type_json`);
-  `manifest.arrow_schema` and `total_byte_count` may be populated by current Reyder responses,
-  but the driver must also accept them empty. `total_chunk_count`, `chunks`, and
+  `manifest.arrow_schema` is populated for every Arrow-based result and supplies the Arrow schema.
+  Metadata HIVE results omit it and use `manifest.schema` with `chunk.columnar_data`.
+  `total_byte_count`, `total_chunk_count`, `chunks`, and
   `total_row_count` may be empty. Client fetches until `next_chunk_index` is empty;
   `GetResultData.chunk_index` is cosmetic and `row_offset` is the real offset.
   `GetStatementResult` may or may not include result data alongside the manifest.
@@ -54,16 +54,17 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   - Metadata contract: supported SHOW commands via ExecuteStatement
   with `X-Databricks-Metadata-Operation-Type`;
   synchronous calls send `X-Databricks-Sea-Can-Run-Fully-Sync: true` when
-  `EnableSeaSyncMetadata=1` (the default), while disabled or asynchronous calls omit that header;
+  `EnableSeaSyncMetadata=1` (the default), while disabled calls omit that header;
   `format=ARROW_STREAM`. The server runs native Thrift
   metadata RPCs, sets
   `is_native_metadata_result=true`, ignores `X-Databricks-Require-Thrift-Native-Metadata`, and
   returns metadata inline in one of two response representations: Arrow IPC in
   `chunk.attachment` (the primary/majority case), or HIVE-shaped `chunk.columnar_data`
   (`ColumnarData`/`ColumnVector` with little-endian null masks). The client must multiplex
-  between these representations for each response, including a `COLUMN_BASED_SET` response
-  format for older runtimes (SEA `Format` wire value 6); it must not bind a connection to one
-  decoder based on the requested `ARROW_STREAM` format or an assumed DBR version.
+  between these representations based on each response manifest: `ARROW_STREAM` selects
+  `chunk.attachment`, while `COLUMN_BASED_SET` (SEA `Format` wire value 6) selects
+  `chunk.columnar_data`. The server contract keeps the manifest format and populated payload
+  consistent.
   - Capability: CreateSessionResponse `negotiated_protocol_version` (APC only): parameters at
   ≥ 42248 (V8), `parameter_sets` batch inserts at ≥ 42250 (V10).
   - Query timeout: follow the warehouse SEA path (client-side `TimeoutHandler`).
@@ -115,12 +116,8 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   `is_native_metadata_result`, and `DatabricksResultSet` already uses it to select native-shaped
   metadata; `ResultData` does not yet have `columnar_data`, and `ColumnInfo` has `type_text` but
   not `type_json`.
-  `DatabricksMetadataQueryClient` currently calls only synchronous `executeStatement`;
-  sessions expose it through `IDatabricksMetadataClient`, which has no async method.
-  `IDatabricksClient.executeStatementAsync` has no `MetadataOperationType` argument, and
-  `DatabricksSdkClient.executeStatementAsync` fixes the statement type to `SQL`.
-  `DatabricksSdkClient.getStatementResult` also builds the completed ResultSet with
-  `StatementType.SQL`, so async metadata needs a typed completion call as well as a typed submit.
+  `DatabricksMetadataQueryClient` calls synchronous `executeStatement`; APC Thrift and non-APC
+  SEA expose the same synchronous JDBC metadata surface.
   `ExecutionResultFactory` and `DatabricksResultSet` currently select only `ARROW_STREAM` and
   `JSON_ARRAY` SEA decoders.
   - `PreparedStatementBatchExecutor` requires `EnableNativeBatching=1` (default `0`), a parsed
@@ -156,8 +153,7 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   empty list is serialized rather than the field being absent.
   With a null catalog, synchronous `listSchemas` and `listColumns` catch the older-runtime
   parse-syntax SQL state from `SHOW ... IN ALL CATALOGS`, list catalogs, and issue per-catalog
-  SHOW requests before combining JDBC metadata rows. An async completion path must preserve
-  that fallback rather than treating the initial statement failure as final.
+  SHOW requests before combining JDBC metadata rows.
   - `DatabricksPreparedStatement.setObject(index, value, Types.ARRAY/Types.STRUCT)` accepts
   those JDBC types even though `setArray` is unsupported; the current SEA parameter mapper
   serializes a bound value's type name and string value without a complex-type check.
@@ -236,66 +232,35 @@ ResultSet. APC compute type—not
 `DatabricksMetadataQueryClient` (`GET_CATALOGS`, `GET_SCHEMAS`, `GET_TABLES`, `GET_COLUMNS`,
 `GET_FUNCTIONS`, `GET_PRIMARY_KEYS`, and `GET_CROSS_REFERENCE`) send
 `X-Databricks-Metadata-Operation-Type`; synchronous SHOW calls send
-`X-Databricks-Sea-Can-Run-Fully-Sync: true` only when `EnableSeaSyncMetadata=1`; synchronous calls
-with that setting disabled and all asynchronous calls omit the sync header. Add a callable
-asynchronous metadata path through `IDatabricksSession.getDatabricksMetadataClient()` and
-`IDatabricksMetadataClient`: `executeMetadataAsync(MetadataAsyncRequest, IDatabricksSession)`
-returns a `MetadataAsyncHandle`, and `getMetadataExecutionResult(MetadataAsyncHandle,
-IDatabricksSession)` returns the completed JDBC metadata ResultSet. The request carries the
-supported SHOW operation and existing JDBC arguments, from which the query client builds the SHOW
-SQL and conversion inputs. The handle retains the typed `StatementId`, metadata operation, JDBC
-metadata method (needed because `GET_CROSS_REFERENCE` serves imported keys and cross references),
-and those inputs per operation. Completion polls `IDatabricksClient.getStatementResult` to a terminal state
-under the existing metadata timeout, preserves each synchronous operation's empty-result and
-syntax-error fallback handling, propagates other failures and cancellation, and applies the
-same `MetadataResultSetBuilder` conversion as the synchronous operation. Add an
-`IDatabricksClient.executeStatementAsync` overload that carries `MetadataOperationType` and
-`StatementType.METADATA` through the SDK request and header builders, plus a typed
-`getStatementResult` overload so the completed ResultSet remains `StatementType.METADATA`.
-Keep the existing SQL async submit and completion calls unchanged. APC SHOW requests keep
+`X-Databricks-Sea-Can-Run-Fully-Sync: true` only when `EnableSeaSyncMetadata=1`; calls with that
+setting disabled omit the sync header. APC SHOW requests keep
 `disposition=INLINE_OR_EXTERNAL_LINKS` even when `EnableSQLExecHybridResults=0`. APC preserves the
 existing `X-Databricks-Require-Thrift-Native-Metadata: true` behavior when
 `isThriftNativeMetadataEnabled()` is true and the operation supports it, although Reyder ignores
 that header because APC metadata is always native. Requests use `format=ARROW_STREAM` and
-multiplex per response between Arrow IPC in `chunk.attachment` (the primary path) and HIVE-shaped
-`chunk.columnar_data` (the alternate path, including responses with
-`manifest.format=COLUMN_BASED_SET`). Decoder selection uses the returned response
-representation, not the requested format or a cached connection-level choice. Both
-representations use native-Thrift-shaped metadata decoding when
+decode each response according to `manifest.format`: `ARROW_STREAM` reads Arrow IPC from
+`chunk.attachment`, and `COLUMN_BASED_SET` reads HIVE-shaped data from
+`chunk.columnar_data`. The server contract keeps the selected format and populated payload
+consistent. Both representations use native-Thrift-shaped metadata decoding when
 `is_native_metadata_result=true`.
 `StatementType.METADATA` and a non-null `MetadataOperationType` do not alone identify a SHOW
 operation: internal catalog/schema SELECTs have no operation type, while `listProcedures` and
 `listProcedureColumns` pass `GET_PROCEDURES` and `GET_PROCEDURE_COLUMNS` for parameterized SELECTs.
-For APC, all four SELECT paths use `ARROW_BATCH` and `INLINE_OR_EXTERNAL_LINKS`, omit both
-metadata headers (`X-Databricks-Metadata-Operation-Type` and
-`X-Databricks-Sea-Can-Run-Fully-Sync`), and decode as ordinary query results before their existing
-JDBC metadata conversion. Only the seven explicit SHOW operations use `ARROW_STREAM`, the SHOW
-headers, and native-metadata decoding. The async metadata API supports those seven SHOW
-operations; it rejects either procedure SELECT operation with a clear unsupported-operation
-error. Below V8, or when the negotiated version is missing, interpolate bound values in both
-procedure SELECTs with `SQLInterpolator` before calling `executeStatement` and omit native
-parameters. At V8 or newer, preserve their native scalar parameter path. Pass an explicit
-SHOW/SELECT signal to request-format and header selection; do not change warehouse request
-behavior.
-For async `GET_SCHEMAS` and `GET_COLUMNS` with a null catalog and multiple-catalog support,
-if the initial `SHOW ... IN ALL CATALOGS` completes with the synchronous path's parse-syntax
-SQL state `42601`, enumerate catalogs and issue a separate async SHOW for each nonempty catalog.
-The handle must retain the original JDBC patterns plus the typed ids of fallback requests until
-completion; each request keeps its operation header and omits the sync header. Combine the
-completed per-catalog rows through the same schema or column metadata builder and filtering as
-the synchronous fallback. A non-syntax error, a null SQL state, or a non-null catalog does not
-trigger this fan-out; apply the corresponding synchronous empty-result or propagated-error rule.
-Preserve the synchronous fallback's per-catalog error handling and propagate cancellation and
-metadata timeout. This may require multiple SEA requests for one async handle;
-the caller still receives one completed JDBC ResultSet.
+For APC, all four SELECT paths use `ARROW_BATCH` and `INLINE_OR_EXTERNAL_LINKS` and decode as
+ordinary query results before their existing JDBC metadata conversion. Current catalog/schema
+SELECTs omit `X-Databricks-Metadata-Operation-Type` and may send
+`X-Databricks-Sea-Can-Run-Fully-Sync` under the existing synchronous setting. Procedure SELECTs
+send their `GET_PROCEDURES` or `GET_PROCEDURE_COLUMNS` operation header but do not send
+`X-Databricks-Require-Thrift-Native-Metadata`. Only the seven explicit SHOW operations use
+`ARROW_STREAM` and native-metadata decoding. Pass an explicit SHOW/SELECT signal to request-format
+selection; preserve the existing SEA header behavior and do not change warehouse requests.
 - R6: The driver records `negotiated_protocol_version` from CreateSession and gates native
 parameters at ≥ 42248 (V8). For APC sessions at V8 or newer, native `parameters` and
 `parameter_sets` accept only scalar bindings: reject ARRAY, MAP, STRUCT, and other complex logical
-parameter types with a clear unsupported-parameter SQLException before sending any
+parameter types with the existing `DatabricksSQLFeatureNotSupportedException` and
+`UNSUPPORTED_OPERATION` error before sending any
 ExecuteStatement request, regardless of whether the value came from `setObject` or a prepared
-batch. A batch with any such binding is rejected before its first set is sent; below V8, the
-existing interpolation path applies. The error uses a driver-owned error code and its emitted
-name/numeric code are tested and classified in the telemetry taxonomy per repository rules.
+batch. A batch with any such binding is rejected before its first set is sent.
 It sends `parameter_sets` only for a parameterized INSERT at
 ≥ 42250 (V10) when `EnableNativeBatching=1` and an APC-capable `NativeBatchExecutor` is selected;
 the version alone never enables native batching. The native ExecuteStatement JSON contains
@@ -303,30 +268,14 @@ the version alone never enables native batching. The native ExecuteStatement JSO
 and omits the mutually exclusive top-level `parameters` field entirely. For APC below V10, with
 native batching off, or without that executor, execute each parameter set separately rather than
 combining sets through `EnableBatchedInserts`. V8–V9 use native `parameters` per execution; below V8 uses the existing
-interpolation and escaping path even when `supportManyParameters` is unset. For prepared-batch
-fallback below V8, interpolate each set's SQL separately and send an empty parameter map to
-`executeInternal`. For APC, the SEA request builder omits the `parameters` property entirely
-whenever the resulting map is empty, including interpolated single executions and procedure
-SELECTs; `"parameters":[]` does not satisfy this rule. Preserve warehouse serialization for an
-empty map. Setting the interpolation flag alone does not affect
-`LegacyPreparedStatementBatchExecutor.executeIndividualStatements`. When an APC session
-below V8 downgrades to client-side parameter interpolation, the driver records that downgrade
-in logs and telemetry. A missing protocol version is treated conservatively as below V8:
-native parameters and `parameter_sets` are disabled, and telemetry distinguishes a missing-version downgrade from a
-present but old version. The connection ID does not serialize the protocol version. Only the live
-CreateSession response on the current connection grants capabilities.
-For APC `PreparedStatement.getMetaData()` before execution, build `DESCRIBE QUERY` from the
-original SQL with real placeholders quoted as literal `'?'`, then execute that metadata query
-with no original parameter bindings at any protocol version. Do not run ordinary interpolation
-over the quoted DESCRIBE SQL: its literals are deliberately excluded by `SQLInterpolator`, so
-passing the original bindings would cause a parameter-count error below V8 or with a missing
-version. This metadata lookup does not execute the original prepared SQL or change its bindings.
-One native `parameter_sets` execution has one aggregate response, without affected-row counts
-for individual input sets. On success, return a JDBC count array with one
-`Statement.SUCCESS_NO_INFO` entry per input set in order; do not divide or copy the aggregate
-count into fabricated per-set counts. If native execution fails, report batch failure without
-claiming any individual set succeeded; mark each set `Statement.EXECUTE_FAILED` in the
-`BatchUpdateException` counts.
+non-native path. A missing protocol version is treated conservatively as below V8:
+native parameters and `parameter_sets` are disabled. Passing an empty parameter collection is
+equivalent to no native bindings; the serialized field need not be absent unless the server
+contract distinguishes an empty list from omission. The connection ID does not serialize the
+protocol version. Only the live CreateSession response on the current connection grants
+capabilities. Native batch update counts use the existing shared result-count reader, including
+backend `affected_rows` expanded by `repeat_count`, matching APC Thrift. If native execution
+fails, report batch failure without claiming any individual set succeeded.
 - R7: APC uses Thrift only when the connection-scoped routing decision selects Thrift (an explicit
 `UseThriftClient=1`, the legacy `cliservice` path,
 `TreatMetadataCatalogNameAsPattern=1` with no explicit `UseThriftClient`, the
@@ -335,14 +284,10 @@ not control APC routing. Once SEA is selected, server errors—including unsuppo
 regions—propagate to the client exactly as they do for warehouse SEA; the driver never switches
 the connection to Thrift. The warehouse-only Reyden KP001 Thrift→SEA recovery must not change
 an APC routing decision either.
-- R8: Telemetry and logs identify the compute type (APC vs warehouse) and the chosen protocol for
-each connection attempt, including its routing reason and success or failure outcome. Emit a
-routing event even when APC SEA CreateSession, APC Thrift OpenSession, warehouse SEA CreateSession,
-or warehouse Thrift OpenSession fails. When the APC flag selects SEA for `UseThriftClient=0` alongside
-`TreatMetadataCatalogNameAsPattern=1`, the driver logs that the Thrift-only metadata property has no
-effect under SEA. APC SEA diagnostics,
-including existing execute logs and session stringification, must not print org/cluster ids or
-compound session/statement ids; use a redacted compute-type label instead.
+- R8: APC connections preserve the existing generic telemetry and logging behavior used by
+non-APC connections. APC SEA diagnostics, including existing execute logs and session
+stringification, must not print org/cluster ids or compound session/statement ids; use a redacted
+compute-type label instead. No APC-only routing event or routing-reason field is required.
 - R9: `IDatabricksComputeResource` handling in `DatabricksSdkClient`, `SessionId`, and
 `StatementId` is type-safe — no unchecked cast to `Warehouse`. `ImmutableSessionInfo` records the
 client type, and `SessionId.create` dispatches on it rather than compute-resource class. New APC
@@ -369,9 +314,10 @@ decision. It terminates the saved APC target even if the flag changed after the 
 for synchronous execution with direct results and `0s` for asynchronous execution or when direct
 results are disabled. Reyder accepts `0s` as the SEA duration-string representation of zero; no
 APC-specific timeout override is needed.
-- R11: For APC `ARROW_BATCH` results, the driver uses a non-empty `manifest.arrow_schema` when
-provided. Otherwise it serializes `manifest.schema` into an Arrow schema using the same physical
-type mappings as the APC Thrift fallback. `total_byte_count` does not change decoding or paging.
+- R11: Every APC Arrow-based result requires a non-empty `manifest.arrow_schema`; its absence is
+a result parsing error. Metadata HIVE results intentionally omit `arrow_schema` and use
+`manifest.schema` through the `columnar_data` decoder. `total_byte_count` does not change decoding
+or paging.
 - R12: APC result fetching pages by `next_chunk_index` and `row_offset`, never relies on
 `total_chunk_count`, `chunks`, or `total_row_count`, and accepts a `GetStatementResult`
 response with or without inline result data. For inline `arrow_batches`, advance `row_offset`
@@ -441,13 +387,10 @@ identify APC-SEA traffic for rollout dashboards?
 A6: No special `User-Agent` or client-capability header is needed. The CreateSession path and
 `backend_compute` targeting distinguish all-purpose-cluster traffic from warehouse traffic;
 preserve the driver's ordinary User-Agent unchanged.
-- Q7: For `ARROW_BATCH`, can `type_text`/`type_json` in `manifest.schema` reconstruct every Arrow
-type the driver needs (nested, interval, geospatial, decimal), or does the driver need Reyder
-to also populate `arrow_schema`?
-A7: The driver implementation must prove lossless reconstruction through AC13 for the complete
-type matrix. If any listed type cannot be reconstructed from `type_text`/`type_json`, APC SEA
-release is blocked until Reyder populates `arrow_schema` (and the driver consumes it); the driver
-must not silently coerce the type or switch an established connection to Thrift.
+- Q7: Which schema field is authoritative for Arrow-based APC results?
+A7: `manifest.arrow_schema`. The server contract populates it for non-metadata Arrow results and
+metadata Arrow IPC results. Metadata HIVE results omit it and use `manifest.schema` through the
+`columnar_data` decoder. JDBC does not perform a lossy `manifest.schema` to Arrow conversion.
 - Q8: Should APC share `enableSqlExecForJdbc` (already 100% ON) or get its own client-config
 flag?
 A8: Its own flag, so APC ramps from 0% independently and can be rolled back without touching
@@ -512,90 +455,22 @@ a captured request for every operation uses its SHOW SQL, `format=ARROW_STREAM`,
 `X-Databricks-Metadata-Operation-Type`, and, with `EnableSeaSyncMetadata=1`,
 `X-Databricks-Sea-Can-Run-Fully-Sync: true`. Repeat every synchronous request with
 `EnableSeaSyncMetadata=0` and assert the sync header is absent while its SHOW SQL, operation
-header, format, and disposition remain the same. GIVEN an asynchronous
-metadata call through `session.getDatabricksMetadataClient()` THEN the sync header is absent while
-the async request retains the operation-type header, `ARROW_STREAM` format, and
-`INLINE_OR_EXTERNAL_LINKS` disposition. A fake-service assertion covers both sync and async
-metadata with `EnableSQLExecHybridResults=0`: call
-`session.getDatabricksMetadataClient().executeMetadataAsync(MetadataAsyncRequest.forCatalogs(),
-session)`, receive its pending handle, and call `getMetadataExecutionResult(handle, session)`
-through that interface after PENDING/RUNNING and terminal `GetStatementResult` responses.
-Assert the returned JDBC metadata columns and rows match the synchronous operation for both Arrow
-IPC and `columnar_data` responses. The
-completed ResultSet must retain `StatementType.METADATA`; a test verifies metadata update-count
-semantics rather than the SQL statement path. GIVEN `isThriftNativeMetadataEnabled()` and a
-supported operation THEN `X-Databricks-Require-Thrift-Native-Metadata: true` remains present.
-WHEN any response contains Arrow IPC in
-`chunk.attachment` or HIVE-shaped data in `chunk.columnar_data` with
-`is_native_metadata_result=true` THEN the driver selects the matching decoder for that response
-and the ResultSet matches the Thrift metadata result. Both representations must work on the same
-connection without reconnecting or changing protocol. A response may report
-`manifest.format=COLUMN_BASED_SET` after the `ARROW_STREAM` request; that response uses the
-columnar reader. Unit and fake-service checks run before dogfood; dogfood needs the tracked
-metadata server fix deployed in the test region. GIVEN internal catalog/schema SELECTs on that
-APC connection with `StatementType.METADATA` and no `MetadataOperationType` THEN their requests
-use `ARROW_BATCH`, omit both metadata operation and sync metadata headers, and decode through the
-non-metadata result path. GIVEN `getProcedures` and `getProcedureColumns` on APC WHEN the fake
-service captures their requests THEN both execute the parameterized `information_schema` SELECT
-from `CommandConstants`, use `ARROW_BATCH` and `INLINE_OR_EXTERNAL_LINKS`, omit both metadata
-headers despite their non-null `MetadataOperationType`, and pass the ordinary query result to
-their existing JDBC metadata converters rather than the SHOW/native metadata decoder. At V8 or
-newer, captured requests retain native scalar `parameters`; below V8 and with a missing version,
-each request has safely interpolated SQL and no `parameters` property. Verify quoted and
-backslash-containing patterns and a pattern containing SQL delimiters against the existing
-interpolator's escaping behavior. An async metadata request for either procedure SELECT operation
-fails with an unsupported-operation error
-before a SEA request is sent. Warehouse metadata request fixtures remain unchanged.
-GIVEN each supported SHOW operation (`GET_CATALOGS`, `GET_SCHEMAS`, `GET_TABLES`, `GET_COLUMNS`,
-`GET_FUNCTIONS`, `GET_PRIMARY_KEYS`, `GET_CROSS_REFERENCE`) with its operation-specific JDBC
-arguments WHEN submitted through the session-reachable async metadata API THEN a captured
-request uses that operation's SHOW SQL, operation header, `ARROW_STREAM`, and
-`INLINE_OR_EXTERNAL_LINKS` without the sync header; its handle retains the typed statement id,
-operation, and converter inputs. After PENDING/RUNNING and terminal completion, typed result
-fetch retains `StatementType.METADATA` and the converted columns and rows match the synchronous
-operation for the same arguments. Exercise Arrow IPC and `columnar_data` across this matrix,
-including alternating representations on one connection and the native column layout for every
-operation; verify failure, cancellation, and metadata timeout propagation.
-
-For the async part of AC5, use nonempty inputs that reach the server and assert the following
-conversion matrix against each synchronous method's columns and rows:
-
-| Operation | Async request inputs | JDBC metadata conversion |
-| --- | --- | --- |
-| `GET_CATALOGS` | none, with multiple-catalog support enabled | `listCatalogs` |
-| `GET_SCHEMAS` | catalog, schema pattern | `listSchemas` |
-| `GET_TABLES` | catalog, schema/table patterns, nonempty table types | `listTables` |
-| `GET_COLUMNS` | catalog, schema/table/column patterns | `listColumns` |
-| `GET_FUNCTIONS` | catalog, schema/function patterns | `listFunctions` |
-| `GET_PRIMARY_KEYS` | catalog, schema, table | `listPrimaryKeys` |
-| `GET_CROSS_REFERENCE` | catalog/schema/table for imported keys; parent and foreign catalog/schema/table for cross references | `listImportedKeys` and `listCrossReferences`, preserving the distinct conversion inputs |
-
-GIVEN multiple-catalog support and a null catalog for async `GET_SCHEMAS` or `GET_COLUMNS` on an
-older runtime WHEN the initial `SHOW ... IN ALL CATALOGS` finishes with parse-syntax SQL state
-`42601` THEN completion issues async `SHOW CATALOGS` and a separate async SHOW for each of at
-least two returned nonempty catalogs. Each fallback request retains its operation
-header, `ARROW_STREAM`, and `INLINE_OR_EXTERNAL_LINKS`, and omits the sync header. The one
-completed ResultSet has the same JDBC columns and row multiset as the corresponding synchronous
-fallback, including schema/table/column pattern filtering and catalog values. Test both
-operations with rows from both catalogs and assert the number and SQL of requests; an empty
-catalog list returns the same empty JDBC result as sync. A non-syntax error, null SQL state, or
-non-null catalog does not fan out and follows the synchronous empty-result or propagated-error
-rule; cancellation or metadata timeout during a fallback request propagates to the caller.
+header, format, and disposition remain the same. GIVEN `isThriftNativeMetadataEnabled()` and a
+supported SHOW operation THEN `X-Databricks-Require-Thrift-Native-Metadata: true` remains present.
+WHEN a response has `manifest.format=ARROW_STREAM` THEN the driver reads Arrow IPC from
+`chunk.attachment`; WHEN it has `manifest.format=COLUMN_BASED_SET` THEN the driver reads
+HIVE-shaped data from `chunk.columnar_data`. Both representations match the Thrift metadata result
+and work on the same connection. GIVEN internal catalog/schema SELECTs THEN their requests use
+`ARROW_BATCH`, omit the metadata-operation header, may send the fully-sync header under the
+existing setting, and decode through the ordinary query path. GIVEN `getProcedures` and
+`getProcedureColumns` THEN both use `ARROW_BATCH`, send their procedure operation header, omit
+`X-Databricks-Require-Thrift-Native-Metadata`, and pass the ordinary query result to their existing
+JDBC metadata converters. Warehouse metadata request fixtures remain unchanged.
 
 - AC6: GIVEN an APC-SEA session with `negotiated_protocol_version` below V8 WHEN a
-parameterized PreparedStatement is executed THEN the driver uses the non-native
-(client-interpolated) path, omits the `parameters` property rather than sending `[]`, and emits a
-parameter-downgrade log and telemetry signal; escaping and injection tests with quotes, comments,
-delimiters, and backslashes produce the same values as the existing client-interpolated path
-without executing injected SQL. The same below-V8 and missing-version behavior applies to both
-parameterized procedure metadata SELECTs, which call `IDatabricksClient.executeStatement`
-directly.
-GIVEN an APC prepared SELECT with `setObject(...)` bindings WHEN `getMetaData()` is called before
-execution at below-V8, missing-version, or V8+ capability THEN the driver sends one
-`DESCRIBE QUERY` with only real placeholders quoted as `'?'` and no `parameters` property,
-returns its JDBC `ResultSetMetaData`, and leaves the original prepared SQL unexecuted and its
-bindings available for later execution. Quoted `?` in the original SQL remains unchanged; no
-parameter-count exception occurs.
+parameterized statement is executed THEN no native parameter bindings are sent. An empty
+parameter collection is acceptable and is equivalent to field omission unless the server contract
+distinguishes them. The same capability gate applies when the version is missing.
 - AC7: GIVEN `UseThriftClient=0` and the APC flag ON on AIX/PowerPC with Arrow unavailable WHEN a
 connection is opened THEN the Arrow prerequisite takes precedence, the pre-connection routing
 decision selects Thrift, and the driver logs the routing reason.
@@ -613,14 +488,10 @@ supported" error WHEN a connection is opened THEN the driver propagates a clear 
 does not create a Thrift client, and records the failure in telemetry.
 GIVEN APC was routed to Thrift and OpenSession returns KP001 THEN the warehouse-only recovery
 does not switch it to SEA, regardless of whether the APC flag was off or Arrow was unavailable.
-- AC10: GIVEN telemetry enabled and APC or warehouse connections selected by each supported
-routing reason WHEN each connection attempt succeeds or fails THEN exactly one routing event is
-emitted for that attempt with compute type, selected protocol, routing reason, and success or
-failure outcome. Captured failure events cover APC SEA CreateSession, APC Thrift OpenSession,
-warehouse SEA CreateSession, and warehouse Thrift OpenSession; none contains credentials or a
-compound statement id. Captured APC SEA logs and telemetry from synchronous and
-asynchronous execute, session stringification, and connection failure contain no raw org id,
-cluster id, or compound session/statement id while retaining compute type and routing reason.
+- AC10: GIVEN APC and non-APC connections WHEN existing generic telemetry and logging paths run
+THEN APC preserves their current behavior without requiring a new routing event or APC-only
+routing fields. Captured APC SEA logs and session stringification contain no raw org id, cluster
+id, or compound session/statement id.
 - AC11: GIVEN standard and Real-time SQL warehouse connections WHEN CreateSession, execute,
 poll, fetch, cancel, close, and TerminateSession run THEN serialized request bodies, URLs, and
 headers match pre-change fixtures, including warehouse `realtimeSession` behavior.
@@ -628,11 +499,12 @@ headers match pre-change fixtures, including warehouse `realtimeSession` behavio
 THEN `wait_timeout` is unset and `0s` respectively, Reyder accepts both request shapes, and
 `statements` is never sent. GIVEN an asynchronous APC execution with direct results enabled WHEN
 the request is captured THEN `wait_timeout` is `0s`, not an omitted or nonzero duration.
-- AC13: GIVEN an APC `ARROW_BATCH` response with empty `arrow_schema` and a `manifest.schema`
-containing primitive, decimal, array, map, struct, interval, geography, geometry, timestamp,
-timestamp_ntz, and variant columns WHEN the ResultSet is read THEN values and
-`ResultSetMetaData` match the same query over Thrift. The same rows and metadata result when
-`arrow_schema` and `total_byte_count` are populated.
+- AC13: GIVEN an APC Arrow-based response with a non-empty `manifest.arrow_schema` covering
+primitive, decimal, array, map, struct, interval, geography, geometry, timestamp, timestamp_ntz,
+and variant columns WHEN the ResultSet is read THEN values and `ResultSetMetaData` match the same
+query over Thrift. GIVEN an Arrow-based response with missing or empty `arrow_schema` THEN result
+construction fails with a clear parsing error. Metadata HIVE results with no `arrow_schema`
+continue to decode from `manifest.schema` and `chunk.columnar_data`.
 - AC14: GIVEN an APC result with empty `total_chunk_count`/`total_row_count` spread across
 several chunks WHEN the ResultSet is iterated THEN the driver fetches with `row_offset` starting
 at zero and advancing by the sum of inline `arrow_batches.row_count` values on each page until
@@ -668,18 +540,15 @@ it is decoded through the Arrow path,
 not the previously used `columnar_data` path.
 - AC17: GIVEN an APC-SEA session with `negotiated_protocol_version` ≥ 42250 (V10),
 `EnableNativeBatching=1`, and a supported native executor WHEN `executeBatch` runs a
-parameterized INSERT THEN one request uses `parameter_sets`, and successful `executeBatch` and
-`executeLargeBatch` return one `Statement.SUCCESS_NO_INFO` count per input set in order; the
-serialized request has one `{"parameters":[...]}` object per input set in `parameter_sets` and
-has no top-level `parameters` property; the aggregate affected-row count is never presented as an individual set count. GIVEN that native
-request fails THEN `BatchUpdateException` reports `Statement.EXECUTE_FAILED` for every set and
-does not claim a partial success. GIVEN V10 with `EnableNativeBatching=0` or no supported
+parameterized INSERT THEN one request uses `parameter_sets`; the serialized request has one
+`{"parameters":[...]}` object per input set in `parameter_sets` and no top-level `parameters`
+property. Successful `executeBatch` and `executeLargeBatch` use the shared APC Thrift result-count
+behavior, including backend `affected_rows` expanded by `repeat_count`. GIVEN that native request
+fails THEN it does not claim a partial success. GIVEN V10 with `EnableNativeBatching=0` or no supported
 executor, or version 42248–42249 (V8–V9), THEN it sends one execution per set with native
-`parameters` and no `parameter_sets`. GIVEN a version below 42248 (below V8) or a missing
-version THEN it sends one execution per set with client-side interpolation and neither
-`parameters` nor `parameter_sets` property, including no empty arrays; a captured batch request
-verifies that each set's bound values
-were escaped into its own SQL text and no native bindings were sent.
+`parameters` and no `parameter_sets`. GIVEN a version below 42248 (below V8) or a missing version
+THEN it sends no native parameter bindings; an empty parameter collection is equivalent to field
+omission.
 For every non-native case, `EnableBatchedInserts=1` does not combine sets into a multi-row INSERT;
 update counts preserve input order and a failure stops subsequent sets.
 - AC18: GIVEN an APC-SEA statement with `setQueryTimeout(n)` WHEN it runs longer than `n`
@@ -703,14 +572,8 @@ that the Thrift-only metadata parameter has no effect.
 does not execute the third and throws `BatchUpdateException` with the first command's count.
 - AC23: GIVEN an APC CreateSession response with no `negotiated_protocol_version` WHEN a
 parameterized query or prepared batch is executed THEN the driver treats the capability as below
-V8, uses the tested client-interpolation path even with `supportManyParameters=0`, never sends
-`parameters` or `parameter_sets` properties, including empty arrays, and emits telemetry
-identifying the protocol version as missing.
-For a prepared batch, each set takes the interpolation path before
-`LegacyPreparedStatementBatchExecutor.executeIndividualStatements` calls `executeInternal`;
-captured requests show escaped values in separate SQL statements with no native bindings.
-Calling `getMetaData()` before execution with bound `setObject(...)` values also succeeds on this
-missing-version session through the binding-free `DESCRIBE QUERY` path in AC6.
+V8 and sends no native `parameters` or `parameter_sets` bindings. An empty parameter collection is
+acceptable and is equivalent to omission unless the server contract distinguishes them.
 - AC24: GIVEN an APC-SEA connection with `EnableHeartbeat=1` WHEN a completed ResultSet remains
 open beyond multiple heartbeat intervals THEN no heartbeat task is scheduled, no
 `GetStatementStatus`, `/status`, or heartbeat `GetStatementResult` request is sent, and the driver
@@ -756,8 +619,8 @@ Configuration evidence records the exact name, parent batch flag, and default va
 assignment or connector-service change is required for this criterion.
 - AC29: GIVEN an APC session at V8 or newer and a prepared single execution or native
 `parameter_sets` batch containing an ARRAY, MAP, STRUCT, or other complex logical binding WHEN
-execution is attempted THEN a clear unsupported-parameter SQLException with its driver-owned
-error name and numeric code is raised before any ExecuteStatement request. A captured fake-service
+execution is attempted THEN the existing `DatabricksSQLFeatureNotSupportedException` with
+`UNSUPPORTED_OPERATION` is raised before any ExecuteStatement request. A captured fake-service
 request log stays empty, including when a complex value appears after scalar sets in a batch;
 scalar bindings still use native parameters under the R6 capability gates. Cover at least
 `setObject(index, value, Types.ARRAY)` and `Types.STRUCT`.
@@ -857,9 +720,9 @@ propagate without fallback.
    an explicit APC compute-type check, not `isBoundedSeaApiEnabled`. Gate the inline-only
    dogfood assertion on deployment of the external SC fix.
 5. APC result decoding: add `ArrowBatch { batch, row_count }` and repeated
-   `ResultData.arrow_batches` for inline chunks, plus an `ArrowBatchSchemaBuilder` that converts
-   `manifest.schema` (`type_text`/`type_json`) into an Arrow `Schema`. Decompress each LZ4 batch
-   payload first, then prepend the generated Arrow schema message to inline bare record batches
+   `ResultData.arrow_batches` for inline chunks. Require `manifest.arrow_schema` for Arrow-based
+   results and fail clearly when it is missing. Decompress each LZ4 batch payload first, then
+   prepend the returned Arrow schema message to inline bare record batches
    in their original order for `PagedArrowChunkProvider`. CloudFetch external links already
    contain complete Arrow IPC streams; pass them unchanged to the existing stream reader. For
    APC, enter the streaming provider through an explicit compute-type check, never through
@@ -876,75 +739,49 @@ propagate without fallback.
    explicit SHOW/SELECT signal into `DatabricksSdkClient.getRequest` and header selection.
    `GET_PROCEDURES` and `GET_PROCEDURE_COLUMNS` carry operation types but execute parameterized
    `information_schema` SELECTs through `CommandConstants`: use `ARROW_BATCH`,
-   `INLINE_OR_EXTERNAL_LINKS`, no metadata headers, and ordinary result decoding before their
-   existing metadata conversion. Gate their parameter maps through the live APC protocol version:
-   V8+ uses native scalar bindings; below V8 and missing versions use `SQLInterpolator` and omit
-   the `parameters` property. Internal catalog/schema SELECTs follow the same APC request and
-   decoder path. Add an `IDatabricksClient.executeStatementAsync` overload in both implementations
-   with the operation/type signal, preserving the existing SQL async call. Add a callable async
-   metadata path on `IDatabricksMetadataClient`, implemented by
-   `DatabricksMetadataQueryClient` and reached from the session. Use
-   `executeMetadataAsync(MetadataAsyncRequest, IDatabricksSession)` and
-   `getMetadataExecutionResult(MetadataAsyncHandle, IDatabricksSession)`; the request carries the
-   metadata operation and existing JDBC arguments. Return a per-operation handle with the typed
-   `StatementId`, operation type, and conversion inputs; poll to terminal under the metadata
-   timeout, then complete it through a typed
-   `IDatabricksClient.getStatementResult` call and the same `MetadataResultSetBuilder` mapping
-   used by the synchronous operation for all seven SHOW operations. Reject the two procedure
-   SELECT operations from this async API before request submission. The async request preserves
-   the operation header without the sync header; the completed result retains
-   `StatementType.METADATA`.
-   For null-catalog async schemas and columns, handle an older-runtime parse-syntax failure of
-   `SHOW ... IN ALL CATALOGS` by asynchronously listing catalogs and submitting one SHOW per
-   catalog. Retain typed fallback statement ids and the original patterns in the handle, then
-   combine rows with the same JDBC metadata conversion as the synchronous fallback. Keep the
-   sync header absent on every fallback request and test results from two catalogs.
+   `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native header, and
+   ordinary result decoding before their existing metadata conversion. Internal catalog/schema
+   SELECTs use `ARROW_BATCH`, omit the metadata-operation header, and may send the fully-sync
+   header under the existing setting.
    Keep `disposition=INLINE_OR_EXTERNAL_LINKS` for APC SHOW even with
    `EnableSQLExecHybridResults=0`. Synchronous
-   SHOW metadata sends `X-Databricks-Sea-Can-Run-Fully-Sync: true` only when `EnableSeaSyncMetadata=1`, while disabled
-   and asynchronous calls omit it. Preserve the existing
+   SHOW metadata sends `X-Databricks-Sea-Can-Run-Fully-Sync: true` only when
+   `EnableSeaSyncMetadata=1`, while disabled calls omit it. Preserve the existing
    `X-Databricks-Require-Thrift-Native-Metadata: true` condition even though Reyder ignores it.
    Add a `ColumnarDataResult` reader for `chunk.columnar_data` (null masks,
    string/integer/etc. vectors); missing and short masks imply non-null trailing rows, and
    long masks have ignored excess bits. For every metadata response, multiplex between
    `chunk.attachment` (Arrow IPC, primary path) and
    `chunk.columnar_data` (alternate path, also valid with response format `COLUMN_BASED_SET`)
-   using the returned payload representation; do not cache
-   a decoder choice at connection scope or infer it solely from the requested format or DBR
-   version. When `is_native_metadata_result=true`, use the Thrift-native metadata column decoders
-   instead of the SHOW-command decoders for either representation.
+   using `manifest.format`: `ARROW_STREAM` selects `attachment`, while `COLUMN_BASED_SET` selects
+   `columnar_data`. When `is_native_metadata_result=true`, use the Thrift-native metadata column
+   decoders instead of the SHOW-command decoders for either representation.
 7. Query timeout for APC reuses `TimeoutHandler` → CancelStatement with `backend_compute`.
 8. Persist `negotiated_protocol_version` in `ImmutableSessionInfo`; expose capability checks:
    native parameters at ≥ 42248, and `parameter_sets` for parameterized INSERTs only at ≥ 42250
    with `EnableNativeBatching=1` and an APC-capable `NativeBatchExecutor`. Wire that executor into
    `DatabricksPreparedStatement` through an `IDatabricksClient` method that accepts ordered
-   `List<BatchParameterSet>` with the current session/statement context and returns the JDBC count
-   array with one `Statement.SUCCESS_NO_INFO` per set (the native response has no per-set counts). Call it through `session.getDatabricksClient()` so the
+   `List<BatchParameterSet>` with the current session/statement context and reads update counts
+   through the existing APC Thrift result-count path, including `affected_rows` and
+   `repeat_count`. Call it through `session.getDatabricksClient()` so the
    `DatabricksSession` proxy exposes it; implement its SEA behavior and a clear unsupported
    Thrift behavior. Native request serialization puts each set in a nested
    `parameter_sets[].parameters` array and omits top-level `parameters`. For one successful native
-   request, fill the returned array with `Statement.SUCCESS_NO_INFO` per input set because the response has only an aggregate count;
-   on failure mark every set `Statement.EXECUTE_FAILED` in the batch exception.
+   request, return the shared result-count reader's values; do not replace valid backend counts
+   with `Statement.SUCCESS_NO_INFO`.
    The current constructor uses an unsupported executor. Otherwise
    execute each set separately, bypassing the legacy multi-row `EnableBatchedInserts` optimization
-   for APC. Force the tested interpolation path below V8 even when `supportManyParameters=0`;
-   in `LegacyPreparedStatementBatchExecutor.executeIndividualStatements`, interpolate each
-   fallback set before execution and pass an empty parameter map to `executeInternal`. Treat a
-   missing version as below V8 and record a distinct missing-version downgrade signal. In the
-   APC SEA request builder, leave `parameters` unset whenever the map is empty, including after
-   interpolation; preserve warehouse serialization and assert property absence on the wire.
+   for APC. Treat a missing version as below V8 and send no native parameter bindings below V8 or
+   when the version is missing. An empty parameter collection is equivalent to field omission
+   unless the server contract distinguishes them.
    Keep non-parameterized `Statement` batches on `DatabricksBatchExecutor`, which sends one
    ExecuteStatement per SQL and never populates `statements`.
-   For pre-execution APC `PreparedStatement.getMetaData()`, execute its quoted-placeholder
-   `DESCRIBE QUERY` with an empty binding map and without interpolating the transformed SQL.
-   Retain the original bindings for subsequent execution; test below-V8, missing-version, and
-   V8+ sessions.
 9. Preserve warehouse SEA error behavior in `DatabricksSession#open`: APC CreateSession failures
    propagate without constructing a Thrift client or changing the selected protocol. Scope the
    existing warehouse KP001 Thrift→SEA recovery to warehouses so an APC choice of Thrift stays
    on Thrift.
-10. Emit compute type, protocol, routing reason, and connection failure in telemetry and debug
-    logs. Audit existing APC SEA execute logs and `DatabricksSession.toString()` for raw
+10. Preserve the existing generic telemetry and logging behavior used by non-APC connections.
+    Audit existing APC SEA execute logs and `DatabricksSession.toString()` for raw
     org/cluster ids and compound identifiers; replace those diagnostics with a redacted compute
     label and assert the captured output contains neither id. Keep the ordinary JDBC User-Agent
     unchanged; request paths distinguish APC from warehouse traffic.
@@ -964,11 +801,7 @@ fallback; keep warehouse KP001 Thrift→SEA recovery off APC.
 family, disposition/format selection.
 - `src/main/java/com/databricks/jdbc/dbclient/IDatabricksClient.java` and
   `dbclient/impl/thrift/DatabricksThriftServiceClient.java` — callable native-batch interface
-  through the session proxy and explicit Thrift unsupported behavior; async metadata
-  operation/type signal and typed metadata completion through both client implementations.
-- `src/main/java/com/databricks/jdbc/dbclient/IDatabricksMetadataClient.java` and
-  `dbclient/impl/sqlexec/DatabricksEmptyMetadataClient.java` — session-reachable async
-  metadata submit/completion contract and an explicit unsupported empty-client behavior.
+  through the session proxy and explicit Thrift unsupported behavior.
 - `src/main/java/com/databricks/jdbc/dbclient/impl/sqlexec/PathConstants.java` — reuse standard session/statement
 paths for APC (no new constants expected).
 - `src/main/java/com/databricks/jdbc/dbclient/impl/common/SessionId.java` and
@@ -989,9 +822,9 @@ paths for APC (no new constants expected).
   GetStatementResultChunkN requests use URL targeting; CloseStatement uses URL targeting because
   the DELETE binding has no body.
 - `src/main/java/com/databricks/jdbc/dbclient/impl/sqlexec/DatabricksMetadataQueryClient.java` — APC metadata
-format/header, callable async metadata path, native-result decoder selection.
-- `src/main/java/com/databricks/jdbc/api/impl/arrow/` — `ArrowBatchSchemaBuilder`; schema prepend for bare
-`ARROW_BATCH` record batches; `row_offset` paging for APC.
+format/header and manifest-format-driven native-result decoder selection.
+- `src/main/java/com/databricks/jdbc/api/impl/arrow/` — schema prepend for bare `ARROW_BATCH`
+record batches using `manifest.arrow_schema`; `row_offset` paging for APC.
 - `src/main/java/com/databricks/jdbc/api/impl/` — new `ColumnarDataResult` reader for
   `chunk.columnar_data`.
 - `src/main/java/com/databricks/jdbc/model/core/` — driver-owned `SqlExecResultFormat`;
@@ -999,10 +832,9 @@ format/header, callable async metadata path, native-result decoder selection.
   `ResultData`, and `type_json` on `ColumnInfo`. The manifest already has
   `is_native_metadata_result`; add `negotiated_protocol_version` to CreateSessionResponse in
   `model/client/sqlexec/`.
-- `src/main/java/com/databricks/jdbc/telemetry/` — compute type, protocol, routing-reason,
-  parameter-downgrade, and failure fields.
+- `src/main/java/com/databricks/jdbc/telemetry/` — preserve existing generic telemetry behavior.
 - `src/test/java/com/databricks/jdbc/` — unit tests per AC; fake-service / integration tests.
-- `NEXT_CHANGELOG.md`, `docs/` — document APC routing and the `UseThriftClient` override.
+- `NEXT_CHANGELOG.md` — document the user-visible APC capability.
 
 ### Data Model Changes
 
@@ -1037,24 +869,15 @@ server reject new APC SEA calls without fallback—and does nothing for sessions
 Prefer the client flag for rollback; the driver caches client-config flags and refreshes them on
 the server-provided TTL (default 15 minutes,
 `DatabricksDriverFeatureFlagsContext`), so rollback is not instant.
-- Building the Arrow schema from `manifest.schema` may lose fidelity for nested, interval,
-geospatial, or decimal types (Q7) — mitigated by AC13 type-matrix tests against Thrift and, if
-needed, asking Reyder to populate `arrow_schema`.
+- An Arrow-based result without `manifest.arrow_schema` violates the server contract and fails
+  result parsing; metadata HIVE results intentionally use `manifest.schema`.
 - The `columnar_data` reader is a new, alternate metadata path while Arrow IPC remains the
   primary/majority path. Keep it isolated and metadata-only, but select it per response rather
   than assuming all responses from a connection or DBR version use the same representation.
 - Native metadata results have different columns than SHOW-command results; choosing the wrong
 decoder silently corrupts `DatabaseMetaData` — gate strictly on `is_native_metadata_result`.
-- APC sessions below protocol V8 use client-side parameter interpolation. Reuse the existing
-  escaping implementation, cover SQL-injection edge cases in AC6, and emit the downgrade signal
-  required by R6 so operators can identify affected sessions. Treat a missing version
-  conservatively as below V8 and distinguish it in telemetry so rollout or deserialization gaps
-  are visible. The current prepared-statement interpolation choice is made before session
-  capability is known, so override it for APC below V8 without changing warehouse behavior.
-- Pre-execution `PreparedStatement.getMetaData()` builds a DESCRIBE query with quoted placeholder
-  literals but retains the original bindings. Ordinary interpolation then sees zero replaceable
-  placeholders and rejects the map. Give APC DESCRIBE its own empty binding map and assert that
-  the original prepared bindings still work on subsequent execution.
+- APC sessions below protocol V8 or with a missing version must not send native bindings. Existing
+  non-native behavior is outside the APC parity contract.
 - Async null-catalog schemas and columns need more than one statement on older runtimes. Keep
   fallback request ids and patterns in the metadata handle, use async requests throughout, and
   compare combined JDBC rows with the synchronous fallback rather than treating the expected
@@ -1062,8 +885,8 @@ decoder silently corrupts `DatabaseMetaData` — gate strictly on `is_native_met
 - The existing `EnableBatchedInserts` legacy path can combine several prepared parameter sets;
   bypass it for APC whenever `parameter_sets` is unavailable so the one-execution-per-set contract
   in AC17 remains true. The native executor is currently unwired and must be added explicitly.
-  Native `parameter_sets` yields only one aggregate affected-row count, so report
-  `SUCCESS_NO_INFO` per set instead of fabricating individual counts.
+  Native `parameter_sets` uses the shared APC Thrift result-count behavior, including
+  `affected_rows` expanded by `repeat_count`.
    For V8+ APC sessions, reject any ARRAY, MAP, STRUCT, or other complex logical binding before
    native serialization of a single execution or any batch set; validate the whole batch before
    its first request.
@@ -1180,42 +1003,29 @@ implementation review; its completion includes external dogfood gates.
 - [ ] T9: Gate APC native parameters at ≥ 42248 and `parameter_sets` for parameterized INSERTs
   at ≥ 42250 with `EnableNativeBatching=1` and a supported `NativeBatchExecutor`; wire that
   executor into `DatabricksPreparedStatement` through a callable `IDatabricksClient` method
-  accepting ordered `List<BatchParameterSet>` and returning the per-set count array (all
-  `SUCCESS_NO_INFO` on success, per R6), available on the
+  accepting ordered `List<BatchParameterSet>`, available on the
   `DatabricksSession` proxy; test the proxy call, implement SEA `parameter_sets` behavior and an
   explicit unsupported Thrift implementation. Model and serialize `parameter_sets` as an ordered
   array of `{"parameters":[...]}` objects, and ensure the native request builder does not
   populate top-level `parameters`; assert mutual exclusivity on the captured wire request.
   Below V10, when opt-in is off, or without an
   executor, send one execution per set and bypass `EnableBatchedInserts` multi-row combining.
-  For a successful native request return `Statement.SUCCESS_NO_INFO` for every input set in both
-  batch APIs; on native failure return `EXECUTE_FAILED` for every set in the batch exception.
-  Assert a single aggregate server count is never reported as a per-set count.
-  Below V8, force existing interpolation regardless of `supportManyParameters`, including in
-  `LegacyPreparedStatementBatchExecutor.executeIndividualStatements`: interpolate each fallback
-  set with `SQLInterpolator` before `executeInternal` and pass an empty parameter map. Change the
-  APC branch of `DatabricksSdkClient.getRequest` to leave `parameters` unset for an empty map;
-  assert the serialized property is absent for single and fallback-batch interpolation, while
-  warehouse empty-map fixtures remain unchanged. A flag change alone leaves that individual path
-  sending raw bindings. Add captured-request escaping,
-  injection, update-count, and parameter-downgrade logging/telemetry tests, including a missing
-  version. For APC `PreparedStatement.getMetaData()` before execution, send the
-  quoted-placeholder `DESCRIBE QUERY` with no bindings and bypass interpolation of that
-  transformed SQL; test `setObject(...)` followed by `getMetaData()` below V8, with a missing
-  version, and at V8+, then execute the original statement with its bindings intact. Keep
+  For a successful native request use the shared APC Thrift result-count reader, including
+  `affected_rows` expanded by `repeat_count`. Below V8 or when the version is missing, send no
+  native bindings; accept an empty parameter collection as equivalent to field omission. Keep
   non-parameterized batches sequential with one ExecuteStatement per SQL (R6,
   R15; AC6, AC17, AC22, AC23, AC29). On V8+ APC sessions, reject complex logical bindings before
-  native single-query serialization or any batch request, including ARRAY/STRUCT accepted via `setObject`; captured
-  fake-service tests assert no request and the emitted unsupported-parameter error name/code.
-  Record the error classification in the telemetry dashboard and automation taxonomy, or link an
-  explicit maintainer request in the PR, and complete the telemetry-error PR section.
-- [ ] T10: Add `ArrowBatchSchemaBuilder` and prepend the built schema to inline bare record
-  batches after LZ4 decompression. Keep external-link payloads as complete Arrow IPC streams and
+  native single-query serialization or any batch request, including ARRAY/STRUCT accepted via
+  `setObject`; captured fake-service tests assert no request and the existing
+  `UNSUPPORTED_OPERATION` error.
+- [ ] T10: Require non-empty `manifest.arrow_schema` and prepend it to inline bare record batches
+  after LZ4 decompression; fail clearly when an Arrow result omits it. Keep external-link payloads
+  as complete Arrow IPC streams and
   use the existing CloudFetch reader without schema prepending. Add `ArrowBatch` and repeated
   `ResultData.arrow_batches` models, decoding all batches in each inline chunk in order using
   their `row_count`; do not expect APC inline data in `attachment`. Cover primitive, decimal, nested,
-  interval, geospatial, timestamp/timestamp_ntz, and variant types. Add `type_json` to
-  `ColumnInfo` and use the T1 `SqlExecResultFormat` in result-factory/result-set switches
+  interval, geospatial, timestamp/timestamp_ntz, and variant types. Use the T1
+  `SqlExecResultFormat` in result-factory/result-set switches
   (R4, R11, R16; AC4, AC13, AC26, Q7).
 - [ ] T11: Route APC through its dedicated `next_chunk_index`/`row_offset` paging independent of
   `UseBoundedSeaApi`; handle `GetStatementResult` with and without inline data and never read
@@ -1232,47 +1042,14 @@ implementation review; its completion includes external dogfood gates.
   `format=ARROW_STREAM`, `disposition=INLINE_OR_EXTERNAL_LINKS`, and metadata headers only for
   the seven R5 APC SHOW operations, even with `EnableSQLExecHybridResults=0`. The two
   procedure operations carry non-null operation types but run parameterized SELECTs; use
-  `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, no metadata headers, and ordinary result decoding
-  before their existing JDBC metadata conversion. For `listProcedures` and
-  `listProcedureColumns`, use the live APC version to retain scalar native parameters at V8+ or
-  interpolate their parameter maps with `SQLInterpolator` below V8 and when the version is
-  missing; call `executeStatement` with an empty map in the latter cases so T9's APC request
-  builder omits `parameters`. Capture both SELECT requests and assert escaped SQL and field
-  absence for old and missing versions. Add async submit and completion
-  methods `executeMetadataAsync(MetadataAsyncRequest, IDatabricksSession)` and
-  `getMetadataExecutionResult(MetadataAsyncHandle, IDatabricksSession)` on
-  `IDatabricksMetadataClient`, so a caller obtains the metadata client from
-  `IDatabricksSession.getDatabricksMetadataClient()`, submits a SHOW operation, and receives an
-  internal per-operation handle retaining its typed `StatementId`, `MetadataOperationType`, and
-  conversion inputs. The request carries the metadata operation and existing JDBC arguments;
-  the query client builds the SHOW SQL and converter from those inputs for every supported SHOW
-  metadata operation. Reject procedure SELECT operations from the async API before sending a
-  request. Implement both methods in `DatabricksMetadataQueryClient`; completion
-  polls PENDING/RUNNING to terminal under the existing metadata timeout, propagates failure or
-  cancellation, calls a typed `IDatabricksClient.getStatementResult` overload, and applies the same
-  `MetadataResultSetBuilder` operation-specific conversion as synchronous metadata. Add explicit
-  unsupported behavior in `DatabricksEmptyMetadataClient` and the Thrift metadata client.
-  Extend `IDatabricksClient.executeStatementAsync` with an overload in both client implementations to
-  carry `MetadataOperationType` and `StatementType.METADATA` into the request and header builders;
-  add a typed result-fetch overload in both implementations so the SDK does not construct the
-  completed metadata ResultSet with its current hard-coded `StatementType.SQL`. Preserve existing
-  SQL async calls and completion. Test sync and async fake-service requests: the async path retains
-  the operation header and APC format/disposition but omits the sync header. Internal
-  `getCurrentCatalog`/`getCurrentCatalogAndSchema` SELECTs keep `ARROW_BATCH` with no metadata
-  headers despite `StatementType.METADATA`; assert both procedure SELECT operations do the same
-  despite their non-null operation types, and warehouse requests stay unchanged. For SHOW
-  responses, multiplex per response between Arrow IPC `attachment` and
-  `columnar_data` (including response `format=COLUMN_BASED_SET`), and pick native
-  decoders when `is_native_metadata_result=true`; capture synchronous requests for all seven SHOW
-  operations with the sync setting both enabled and disabled, plus async requests and the
-  preserved require-native header condition. Assert a session-reachable async
-  submit returns a pending handle and typed completion returns converted metadata with correct
-  metadata update-count semantics for Arrow IPC and `columnar_data`. Cover all seven SHOW
-  operations with operation-specific arguments, headers, typed completion, conversion, failure,
-  cancellation, and timeout fixtures. For null-catalog async `GET_SCHEMAS` and `GET_COLUMNS`,
-  add parse-syntax fallback fixtures that list at least two catalogs, issue async per-catalog SHOW
-  requests with no sync header, and combine rows to match the synchronous fallback. Test empty
-  catalogs, non-syntax/null-state errors, and fallback cancellation/timeout (R5; AC5).
+  `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native
+  header, and ordinary result decoding before their existing JDBC metadata conversion. Internal
+  `getCurrentCatalog`/`getCurrentCatalogAndSchema` SELECTs use `ARROW_BATCH`, omit the
+  metadata-operation header, and may send the fully-sync header under the existing setting.
+  Warehouse requests stay unchanged. For SHOW responses, use `manifest.format` to select the
+  decoder: `ARROW_STREAM` reads `attachment`, while `COLUMN_BASED_SET` reads `columnar_data`.
+  Capture synchronous requests for all seven SHOW operations with the sync setting both enabled
+  and disabled and preserve the require-native header condition (R5; AC5).
 - [ ] T14: Add `ColumnarData`/`ColumnVector` models and the `ColumnarDataResult` reader with
   all eight R13 oneof variants and null-mask handling; test physical-to-logical conversion,
   empty vectors, placeholder values, and mask bits across a byte boundary. Test an absent mask,
@@ -1280,15 +1057,12 @@ implementation review; its completion includes external dogfood gates.
   neither valid encoding may fail on a mask index. Assert logical
   decimal, array, map, struct, union, and null JDBC values and metadata against pinned Thrift
   fixtures; add any missing union type-name mapping needed to preserve that parity (R13; AC16).
-- [ ] T15: Add compute type, protocol, routing reason, and connection failure to telemetry and
-  debug logs. Capture one routing event for each successful APC/warehouse route and each failed
-  APC SEA, APC Thrift, warehouse SEA, and warehouse Thrift open attempt. Audit existing
-  synchronous/asynchronous `DatabricksSdkClient` execute logs,
+- [ ] T15: Preserve existing generic non-APC telemetry and logging behavior. Audit existing
+  `DatabricksSdkClient` execute logs,
   `DatabricksSession.toString()`, and failure diagnostics for raw APC org/cluster ids and compound
-  identifiers; replace them with redacted compute labels and add captured-log and telemetry
+  identifiers; replace them with redacted compute labels and add captured-log
   assertions (R8; AC10, AC25).
-- [ ] T16: In the final APC-enabling JDBC PR, document APC routing (APC flag,
-  `UseThriftClient` override) in `docs/` and add the user-visible `NEXT_CHANGELOG.md` entry.
+- [ ] T16: In the final APC-enabling JDBC PR, add the user-visible `NEXT_CHANGELOG.md` entry.
 - [ ] T17: (universe, SAFE flag creation only) Create the APC sub-flag under
   `databricks.partnerplatform.clientConfigsFeatureFlags`, default off; verify its name, parent
   batch flag, and default. Do not change connector-service or assign/ramp the flag (R1; AC28, Q8).
@@ -1315,4 +1089,5 @@ implementation review; its completion includes external dogfood gates.
   or SAFE configuration as appropriate), plus exact build/test commands and failures. Mark
   externally gated dogfood checks pending until the corresponding SC fix is deployed; retain their local test evidence.
   Verify warehouse request serialization, AC13 type matrix, and AC27 polling before calling the
-  JDBC stack release-ready; keep release blocked under Q7 if any required Arrow type is lossy.
+  JDBC stack release-ready; keep release blocked if any Arrow-based result omits
+  `manifest.arrow_schema`.
