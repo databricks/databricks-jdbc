@@ -905,7 +905,7 @@ serialized-body assertions.
 - Existing APC compute stringification exposes org and cluster ids in execute and session logs;
   AC10 requires captured-log redaction assertions across those paths.
 - Server-side routing disablement causes visible connection failures until the cached client flag
-refreshes; mitigate with flag sequencing and R8 telemetry.
+refreshes; mitigate with flag sequencing and the existing generic connection-error telemetry.
 - Execution polling with `GET /statements/{id}` may fetch first-chunk data repeatedly; AC27
 requires measured status-only RUNNING responses before release. Do not use this endpoint for
 post-completion heartbeats; APC heartbeat is disabled by R3.
@@ -1034,8 +1034,9 @@ implementation review; its completion includes external dogfood gates.
 
 - [ ] T13: APC metadata through `DatabricksMetadataQueryClient` and the SDK execute/result path:
   pass an explicit SHOW/SELECT signal into `DatabricksSdkClient.getRequest` and select
-  `format=ARROW_STREAM`, `disposition=INLINE_OR_EXTERNAL_LINKS`, and metadata headers only for
-  the seven R5 APC SHOW operations, even with `EnableSQLExecHybridResults=0`. The two
+  `format=ARROW_STREAM`, `disposition=INLINE_OR_EXTERNAL_LINKS`, and native metadata decoding
+  only for the seven R5 APC SHOW operations, even with `EnableSQLExecHybridResults=0`; header
+  rules for each request kind follow. The two
   procedure operations carry non-null operation types but run parameterized SELECTs; use
   `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native
   header, and ordinary result decoding before their existing JDBC metadata conversion. Internal
