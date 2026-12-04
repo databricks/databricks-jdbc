@@ -15,6 +15,10 @@
 - Updated bundled Guava to 33.8.0-jre to address CVE-2026-118042.
 - Updated bundled Jackson to 2.18.12 to address CVE-2026-110879.
 - Quote `OffsetDateTime` leaves in the text views of `DatabricksArray`, `DatabricksStruct`, and `DatabricksMap`.
+- Thrift and SEA now share one retry policy: session, status and most metadata requests retry transient errors; `ExecuteStatement` and Thrift `FetchResults` retry only a few cases, such as 429 or a failed connection attempt.
+- Close and cancel stop retrying after about 5 s, and waits, including `Retry-After`, are capped at 60 s plus jitter.
+- SEA now honors `RateLimitRetry`, `TemporarilyUnavailableRetry`, `ApiRetriableHttpCodes` and their timeouts; some malformed values fail the connection with `INPUT_VALIDATION_ERROR`.
+- Some errors are no longer retried, such as an unknown host, a certificate error, TLS to a plaintext port, or a read timeout at default settings.
 - Paginated inline APC `ARROW_BATCH` results now use bounded background prefetching to reduce wait time while limiting batches held in memory.
 
 ### Fixed

@@ -25,6 +25,7 @@ import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.sdk.core.DatabricksConfig;
 import com.databricks.sdk.service.sql.StatementState;
+import java.io.InterruptedIOException;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -956,6 +957,107 @@ public class DatabricksThriftAccessorTest {
       assertTrue(e.getMessage().contains("502"));
       assertEquals("08S01", e.getSQLState());
     }
+  }
+
+  /** The transport failure DatabricksHttpRetryHandler raises when its retry wait is interrupted. */
+  private static TTransportException interruptedRetryWait() {
+    return new TTransportException(
+        "Failed to flush data to server",
+        new DatabricksHttpException(
+            "Interrupted while waiting to retry GET_OPERATION_STATUS",
+            new InterruptedIOException("Interrupted while waiting to retry GET_OPERATION_STATUS"),
+            DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR));
+  }
+
+  @Test
+  void testExecute_interruptedStatusRetryWaitCancelsTheOperation() throws Exception {
+    setup(true);
+    TExecuteStatementReq request = new TExecuteStatementReq();
+    when(thriftClient.ExecuteStatement(request))
+        .thenReturn(
+            new TExecuteStatementResp()
+                .setOperationHandle(tOperationHandle)
+                .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS)));
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
+        .thenThrow(interruptedRetryWait());
+    // A failed cancel does not replace the interrupt error.
+    when(thriftClient.CancelOperation(any(TCancelOperationReq.class)))
+        .thenThrow(new TTransportException("cancel failed"));
+    Statement statement = mock(Statement.class);
+    when(parentStatement.getStatement()).thenReturn(statement);
+    when(statement.getQueryTimeout()).thenReturn(0);
+
+    DatabricksSQLException e =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> accessor.execute(request, parentStatement, session, StatementType.SQL));
+
+    assertEquals(DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), e.getSQLState());
+    assertEquals(1014, DatabricksDriverErrorCode.valueOf(e.getSQLState()).getCode());
+    verify(thriftClient)
+        .CancelOperation(new TCancelOperationReq().setOperationHandle(tOperationHandle));
+  }
+
+  @Test
+  void testMetadata_interruptedStatusRetryWaitCancelsTheOperation() throws Exception {
+    setup(true);
+    TGetCatalogsReq request = new TGetCatalogsReq();
+    when(thriftClient.GetCatalogs(request))
+        .thenReturn(
+            new TGetCatalogsResp()
+                .setOperationHandle(tOperationHandle)
+                .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS)));
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
+        .thenThrow(interruptedRetryWait());
+    when(thriftClient.CancelOperation(any(TCancelOperationReq.class)))
+        .thenThrow(new TTransportException("cancel failed"));
+
+    DatabricksSQLException e =
+        assertThrows(DatabricksSQLException.class, () -> accessor.getThriftResponse(request));
+
+    assertEquals(DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), e.getSQLState());
+    assertEquals(1014, DatabricksDriverErrorCode.valueOf(e.getSQLState()).getCode());
+    verify(thriftClient)
+        .CancelOperation(new TCancelOperationReq().setOperationHandle(tOperationHandle));
+  }
+
+  /** Walks the cause chain of a non-poll failure to the interrupted-wait error. */
+  private static void assertInterruptedRetryWaitCause(SQLException e) {
+    Throwable cause = e;
+    while (cause != null
+        && !(cause instanceof DatabricksHttpException
+            && DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR
+                .name()
+                .equals(((DatabricksHttpException) cause).getSQLState()))) {
+      cause = cause.getCause();
+    }
+    DatabricksHttpException interrupted =
+        assertInstanceOf(DatabricksHttpException.class, cause, "no interrupt cause in " + e);
+    assertEquals(
+        DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), interrupted.getSQLState());
+    assertEquals(1014, DatabricksDriverErrorCode.valueOf(interrupted.getSQLState()).getCode());
+  }
+
+  @Test
+  void interruptedRetryWaitOnOpenSessionRaisesTheInterruptError() throws Exception {
+    setup(true);
+    when(thriftClient.OpenSession(any(TOpenSessionReq.class))).thenThrow(interruptedRetryWait());
+
+    SQLException e =
+        assertThrows(SQLException.class, () -> accessor.getThriftResponse(new TOpenSessionReq()));
+
+    assertInterruptedRetryWaitCause(e);
+  }
+
+  @Test
+  void interruptedRetryWaitOnFetchResultsRaisesTheInterruptError() throws Exception {
+    setup(true);
+    when(thriftClient.FetchResults(any(TFetchResultsReq.class))).thenThrow(interruptedRetryWait());
+
+    SQLException e =
+        assertThrows(SQLException.class, () -> accessor.getResultSetResp(tOperationHandle));
+
+    assertInterruptedRetryWaitCause(e);
   }
 
   @Test

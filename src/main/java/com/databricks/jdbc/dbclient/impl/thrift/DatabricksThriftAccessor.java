@@ -36,7 +36,6 @@ import org.apache.http.HttpException;
 import org.apache.thrift.TBase;
 import org.apache.thrift.TException;
 import org.apache.thrift.TFieldIdEnum;
-import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TTransportException;
 
 final class DatabricksThriftAccessor {
@@ -352,6 +351,12 @@ final class DatabricksThriftAccessor {
       try {
         statusResp = getOperationStatus(statusReq, statementId);
       } catch (TTransportException e) {
+        if (isInterrupted(e)) {
+          // Like an interrupted poll sleep below, but a failed cancel can't hide the interrupt.
+          cancelAfterInterrupt(response.getOperationHandle(), statementId.toSQLExecStatementId());
+          throw new DatabricksSQLException(
+              "Query execution interrupted", e, DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+        }
         throw buildTransportFailureException(statementId.toSQLExecStatementId(), e);
       }
       checkOperationStatusForErrors(statusResp, statementId.toSQLExecStatementId());
@@ -720,7 +725,7 @@ final class DatabricksThriftAccessor {
             endpointUrl,
             databricksConfig,
             connectionContext);
-    return new TCLIService.Client(new TBinaryProtocol(transport));
+    return new TCLIService.Client(DatabricksHttpTTransport.newProtocol(transport));
   }
 
   /**
@@ -805,6 +810,19 @@ final class DatabricksThriftAccessor {
       try {
         statusResp = getThriftClient().GetOperationStatus(statusReq);
       } catch (TTransportException e) {
+        if (isInterrupted(e)) {
+          // Like an interrupted poll sleep below, but a failed cancel can't hide the interrupt.
+          LOGGER.error(
+              "Metadata operation interrupted for statement [{}], canceling operation",
+              statementId);
+          if (operationHandle != null) {
+            cancelAfterInterrupt(operationHandle, statementId);
+          }
+          throw new DatabricksSQLException(
+              "Metadata operation interrupted",
+              e,
+              DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+        }
         throw buildTransportFailureException(statementId, e);
       }
       checkOperationStatusForErrors(statusResp, statementId);
@@ -956,6 +974,35 @@ final class DatabricksThriftAccessor {
             statementId, e.getClass().getSimpleName(), e.getMessage());
     LOGGER.error(errorMsg, e);
     return new DatabricksSQLException(errorMsg, e, COMMUNICATION_LINK_FAILURE_SQLSTATE);
+  }
+
+  private void cancelAfterInterrupt(TOperationHandle operationHandle, String statementId) {
+    try {
+      cancelOperation(new TCancelOperationReq().setOperationHandle(operationHandle));
+    } catch (Exception e) {
+      LOGGER.warn(
+          "Failed to cancel interrupted operation for statement [{}]: {}",
+          statementId,
+          e.getMessage());
+    }
+  }
+
+  /** True when a status poll failed because the thread was interrupted, e.g. in a retry wait. */
+  private static boolean isInterrupted(TTransportException e) {
+    if (Thread.currentThread().isInterrupted()) {
+      return true;
+    }
+    Throwable cause = e.getCause();
+    for (int depth = 0; cause != null && depth < 16; depth++) {
+      if (cause instanceof DatabricksSQLException
+          && DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR
+              .name()
+              .equals(((DatabricksSQLException) cause).getSQLState())) {
+        return true;
+      }
+      cause = cause.getCause();
+    }
+    return false;
   }
 
   private boolean shouldContinuePolling(TGetOperationStatusResp statusResp) {
