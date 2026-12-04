@@ -355,6 +355,19 @@ public class DatabricksSessionTest {
   }
 
   @Test
+  public void testClusterSessionToStringRedactsComputeIdentifiers() throws SQLException {
+    setupCluster();
+    DatabricksSession session = new DatabricksSession(connectionContext, thriftClient);
+    session.open();
+
+    String description = session.toString();
+    assertTrue(description.contains("compute='AllPurposeCluster'"));
+    assertTrue(description.contains("sessionID='" + SESSION_ID + "'"));
+    assertFalse(description.contains("9999999999999999"));
+    assertFalse(description.contains("9999999999999999999"));
+  }
+
+  @Test
   public void testSetClientInfoProperty() throws SQLException {
     DatabricksSession session =
         new DatabricksSession(
