@@ -472,7 +472,7 @@ parameter collection is acceptable and is equivalent to field omission unless th
 distinguishes them. The same capability gate applies when the version is missing.
 - AC7: GIVEN `UseThriftClient=0` and the APC flag ON on AIX/PowerPC with Arrow unavailable WHEN a
 connection is opened THEN the Arrow prerequisite takes precedence, the pre-connection routing
-decision selects Thrift, and the driver logs the routing reason.
+decision selects Thrift.
 - AC8: GIVEN APC-SEA enabled (R1) AND `EnableQueryResultDownload=0` WHEN a connection is opened
 THEN the driver remains on SEA, sets CreateSession session config `can_cloud_download=false`, and
 reads inline Arrow without following external links; setting `UseBoundedSeaApi` to either `0` or
@@ -563,8 +563,8 @@ unchanged and still follows `enableSqlExecForJdbc`.
 - AC21: GIVEN Arrow available and an APC HTTP path with no explicit `UseThriftClient`,
 `TreatMetadataCatalogNameAsPattern=1`, and the APC flag ON WHEN a connection is opened THEN the
 driver selects Thrift and preserves catalog-pattern metadata semantics; GIVEN the same settings
-with explicit `UseThriftClient=0` THEN the APC flag decides; when it selects SEA, the driver logs
-that the Thrift-only metadata parameter has no effect.
+with explicit `UseThriftClient=0` THEN the APC flag decides; when it selects SEA, the Thrift-only
+metadata parameter has no effect.
 - AC22: GIVEN an APC-SEA `Statement` with three SQL strings added through `addBatch(String)` WHEN
 `executeBatch` runs THEN the driver sends three sequential ExecuteStatement requests without a
 `statements` field and returns update counts in input order; GIVEN the second command fails THEN it
@@ -634,7 +634,7 @@ connection-scoped. No change to warehouse requests or routing.
 - No new runtime dependencies; reuse the existing SDK client, Arrow, and LZ4 stack.
 - Protocol selection is final before CreateSession; never switch from SEA to Thrift after an error.
 - New error paths use `DatabricksDriverErrorCode` values per the repo telemetry rules.
-- Commits signed off (`git commit -s`). The final APC-enabling JDBC package owns `docs/` and
+- Commits signed off (`git commit -s`). The final APC-enabling JDBC package owns
   `NEXT_CHANGELOG.md`; earlier packages preserve current public behavior while APC still routes
   to Thrift and use `NO_CHANGELOG=true` in their PR bodies. The enabling PR adds the user-visible
   changelog entry.
@@ -922,7 +922,7 @@ The implementation stack lands T4, T6, T7, T12, T15, and T16 in its final APC-en
 after the wire, targeting, execution, batching, and metadata packages. Until that PR, the
 unchanged APC routing gate keeps the new SEA code unreachable through public APC connections.
 Those earlier PRs use `NO_CHANGELOG=true`; the enabling PR is the sole owner of
-`NEXT_CHANGELOG.md` and `docs/`. T18 and T-val form a separate child validation package after
+`NEXT_CHANGELOG.md`. T18 and T-val form a separate child validation package after
 implementation review; its completion includes external dogfood gates.
 
 ### Phase 1 — Wire models and compute targeting
@@ -1033,10 +1033,11 @@ implementation review; its completion includes external dogfood gates.
 ### Phase 4 — Metadata and telemetry
 
 - [ ] T13: APC metadata through `DatabricksMetadataQueryClient` and the SDK execute/result path:
-  pass an explicit SHOW/SELECT signal into `DatabricksSdkClient.getRequest` and select
-  `format=ARROW_STREAM`, `disposition=INLINE_OR_EXTERNAL_LINKS`, and native metadata decoding
-  only for the seven R5 APC SHOW operations, even with `EnableSQLExecHybridResults=0`; header
-  rules for each request kind follow. The two
+  pass an explicit SHOW/SELECT signal into `DatabricksSdkClient.getRequest`; select
+  `format=ARROW_STREAM` and native metadata decoding only for the seven R5 APC SHOW operations,
+  which also use `disposition=INLINE_OR_EXTERNAL_LINKS`, even with
+  `EnableSQLExecHybridResults=0`; disposition and header rules for each other request kind
+  follow. The two
   procedure operations carry non-null operation types but run parameterized SELECTs; use
   `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native
   header, and ordinary result decoding before their existing JDBC metadata conversion. Internal
