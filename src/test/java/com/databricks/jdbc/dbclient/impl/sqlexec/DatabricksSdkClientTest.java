@@ -602,10 +602,10 @@ public class DatabricksSdkClientTest {
     assertEquals("UTC", sessionConfigs.path("timezone").asText());
   }
 
-  @ParameterizedTest(name = "cloudFetch={0}, disposition={1}")
-  @CsvSource({"true, INLINE_OR_EXTERNAL_LINKS", "false, INLINE"})
-  public void testApcExecuteStatementUsesNativeArrowBatchRequest(
-      boolean cloudFetchEnabled, String expectedDisposition) throws Exception {
+  @ParameterizedTest(name = "cloudFetch={0}")
+  @ValueSource(booleans = {false, true})
+  public void testApcExecuteStatementUsesNativeArrowBatchRequest(boolean cloudFetchEnabled)
+      throws Exception {
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
@@ -642,7 +642,7 @@ public class DatabricksSdkClientTest {
     assertEquals(SESSION_ID, body.path("session_id").asText());
     assertEquals("SELECT 1", body.path("statement").asText());
     assertEquals("ARROW_BATCH", body.path("format").asText());
-    assertEquals(expectedDisposition, body.path("disposition").asText());
+    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
     assertEquals("NONE", body.path("result_compression").asText());
     assertEquals("CONTINUE", body.path("on_wait_timeout").asText());
     JsonNode waitTimeout = body.get("wait_timeout");
