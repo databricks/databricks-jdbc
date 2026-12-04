@@ -20,8 +20,15 @@ public final class ApcParameterCapabilities {
   }
 
   public static boolean supportsNativeParameters(IDatabricksSession session) {
-    return !isInterpolationRequested(session)
-        && supportsVersion(session, NATIVE_PARAMETERS_VERSION);
+    return !isInterpolationRequested(session) && negotiatedNativeParameters(session);
+  }
+
+  /**
+   * Returns whether the negotiated APC protocol version accepts native parameters, ignoring the
+   * client's supportManyParameters interpolation preference.
+   */
+  public static boolean negotiatedNativeParameters(IDatabricksSession session) {
+    return supportsVersion(session, NATIVE_PARAMETERS_VERSION);
   }
 
   public static boolean supportsNativeBatch(IDatabricksSession session) {

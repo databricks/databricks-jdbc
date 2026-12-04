@@ -363,6 +363,40 @@ class PreparedStatementBatchExecutorTest {
   }
 
   @Test
+  void apcV8SupportManyParametersKeepsNativeBindingsForIndividualExecution() throws Exception {
+    setApcProtocolVersion(ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION);
+    List<BatchParameterSet> batch = createBatch(1);
+    when(statementExecutor.execute(eq(UPDATE_SQL), anyMap(), eq(StatementType.UPDATE), eq(false)))
+        .thenReturn(firstResultSet);
+    when(firstResultSet.getUpdateCount()).thenReturn(1L);
+
+    assertArrayEquals(
+        new long[] {1}, newExecutor(UPDATE_SQL, true, nativeBatchExecutor).executeBatch(batch));
+
+    verify(statementExecutor)
+        .execute(UPDATE_SQL, batch.get(0).getParameterBindings(), StatementType.UPDATE, false);
+  }
+
+  @Test
+  void apcV7SupportManyParametersInterpolatesIndividualExecution() throws Exception {
+    setApcProtocolVersion(ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION - 1);
+    when(statementExecutor.execute(anyString(), anyMap(), eq(StatementType.UPDATE), eq(false)))
+        .thenReturn(firstResultSet);
+    when(firstResultSet.getUpdateCount()).thenReturn(1L);
+
+    assertArrayEquals(
+        new long[] {1},
+        newExecutor(UPDATE_SQL, true, nativeBatchExecutor).executeBatch(createBatch(1)));
+
+    verify(statementExecutor)
+        .execute(
+            "UPDATE target SET name = 1 WHERE id = 'name-1'",
+            new java.util.HashMap<>(),
+            StatementType.UPDATE,
+            false);
+  }
+
+  @Test
   void individualFailurePreservesEarlierCountAndMarksRemainingSetsFailed() throws Exception {
     setBatchedInsertsEnabled(false);
     when(statementExecutor.execute(eq(INSERT_SQL), anyMap(), eq(StatementType.UPDATE), eq(false)))
@@ -408,7 +442,6 @@ class PreparedStatementBatchExecutorTest {
                 .computeResource(new AllPurposeCluster("org", "cluster"))
                 .negotiatedProtocolVersion(version)
                 .build());
-    when(session.getConnectionContext()).thenReturn(connectionContext);
   }
 
   private List<BatchParameterSet> createBatch(int rowCount) {
