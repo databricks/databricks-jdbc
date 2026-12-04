@@ -28,19 +28,6 @@ public final class ApcParameterCapabilities {
     return !isInterpolationRequested(session) && supportsVersion(session, NATIVE_BATCH_VERSION);
   }
 
-  public static boolean isParameterDowngrade(IDatabricksSession session) {
-    return isApcSea(session)
-        && !isInterpolationRequested(session)
-        && !supportsVersion(session, NATIVE_PARAMETERS_VERSION);
-  }
-
-  public static String downgradeReason(IDatabricksSession session) {
-    ImmutableSessionInfo info = session == null ? null : session.getSessionInfo();
-    return info == null || info.negotiatedProtocolVersion() == null
-        ? "missing version"
-        : "below V8";
-  }
-
   private static boolean isInterpolationRequested(IDatabricksSession session) {
     IDatabricksConnectionContext context = session == null ? null : session.getConnectionContext();
     return context != null && context.supportManyParameters();

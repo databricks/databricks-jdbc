@@ -49,7 +49,7 @@ class LegacyPreparedStatementBatchExecutor {
     }
 
     // Try to optimize INSERT statements with multi-row batching
-    if (!ApcParameterCapabilities.isApcSea(connection.getSession()) && canUseBatchedInsert()) {
+    if (canUseBatchedInsert()) {
       return executeBatchedInsert(batchParameterSets);
     } else {
       // Fall back to individual execution for non-INSERT or incompatible statements
@@ -87,8 +87,9 @@ class LegacyPreparedStatementBatchExecutor {
       // Calculate how many rows we can fit in one chunk
       int parametersPerRow = insertInfo.getColumnCount();
       int maxRowsPerChunk;
+      boolean interpolate = shouldInterpolateParameters();
 
-      if (interpolateParameters) {
+      if (interpolate) {
         // When parameter interpolation is enabled (supportManyParameters=1), there is no
         // parameter limit since values are interpolated directly into the SQL string.
         // Try to execute all rows in a single batch, only limited by configured BatchInsertSize
@@ -140,12 +141,12 @@ class LegacyPreparedStatementBatchExecutor {
 
         // Execute this chunk
         String sqlToExecute =
-            interpolateParameters
+            interpolate
                 ? com.databricks.jdbc.common.util.SQLInterpolator.interpolateSQL(
                     multiRowSql, chunkParams)
                 : multiRowSql;
         Map<Integer, ImmutableSqlParameter> paramsToSend =
-            interpolateParameters ? new HashMap<>() : chunkParams;
+            interpolate ? new HashMap<>() : chunkParams;
         statementExecutor.execute(sqlToExecute, paramsToSend, StatementType.UPDATE, false);
 
         // Set update counts for this chunk (each row typically affects 1 row)
@@ -180,9 +181,7 @@ class LegacyPreparedStatementBatchExecutor {
       BatchParameterSet batchParameterSet = batchParameterSets.get(sqlQueryIndex);
       try {
         Map<Integer, ImmutableSqlParameter> parameters = batchParameterSet.getParameterBindings();
-        boolean interpolate =
-            ApcParameterCapabilities.isApcSea(connection.getSession())
-                && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession());
+        boolean interpolate = shouldInterpolateParameters();
         String sqlToExecute = interpolate ? SQLInterpolator.interpolateSQL(sql, parameters) : sql;
         Map<Integer, ImmutableSqlParameter> parametersToSend =
             interpolate ? new HashMap<>() : parameters;
@@ -205,5 +204,11 @@ class LegacyPreparedStatementBatchExecutor {
       }
     }
     return largeUpdateCount;
+  }
+
+  private boolean shouldInterpolateParameters() {
+    return interpolateParameters
+        || (ApcParameterCapabilities.isApcSea(connection.getSession())
+            && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession()));
   }
 }

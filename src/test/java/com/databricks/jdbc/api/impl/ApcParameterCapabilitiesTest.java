@@ -1,6 +1,5 @@
 package com.databricks.jdbc.api.impl;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -23,7 +22,6 @@ class ApcParameterCapabilitiesTest {
     IDatabricksSession v10 = session(42250L, false);
 
     assertFalse(ApcParameterCapabilities.supportsNativeParameters(v7));
-    assertTrue(ApcParameterCapabilities.isParameterDowngrade(v7));
     assertTrue(ApcParameterCapabilities.supportsNativeParameters(v8));
     assertFalse(ApcParameterCapabilities.supportsNativeBatch(v8));
     assertTrue(ApcParameterCapabilities.supportsNativeParameters(v9));
@@ -32,22 +30,19 @@ class ApcParameterCapabilitiesTest {
   }
 
   @Test
-  void missingVersionUsesConservativeDowngrade() {
+  void missingVersionDisablesNativeCapabilities() {
     IDatabricksSession session = session(null, false);
 
     assertFalse(ApcParameterCapabilities.supportsNativeParameters(session));
     assertFalse(ApcParameterCapabilities.supportsNativeBatch(session));
-    assertTrue(ApcParameterCapabilities.isParameterDowngrade(session));
-    assertEquals("missing version", ApcParameterCapabilities.downgradeReason(session));
   }
 
   @Test
-  void explicitInterpolationDisablesNativeCapabilitiesWithoutDowngrade() {
+  void explicitInterpolationDisablesNativeCapabilities() {
     IDatabricksSession session = session(42250L, true);
 
     assertFalse(ApcParameterCapabilities.supportsNativeParameters(session));
     assertFalse(ApcParameterCapabilities.supportsNativeBatch(session));
-    assertFalse(ApcParameterCapabilities.isParameterDowngrade(session));
   }
 
   @Test

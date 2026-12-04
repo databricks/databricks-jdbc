@@ -1333,16 +1333,48 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testNativeBatchCapabilityIncludesWarehouseAndAllPurposeCluster() throws Exception {
+  public void testNativeBatchCapabilityWithoutSessionOnlyIncludesWarehouse() throws Exception {
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
 
     assertTrue(databricksSdkClient.supportsNativeParameterBatching(warehouse));
-    assertTrue(
+    assertFalse(
         databricksSdkClient.supportsNativeParameterBatching(
             new AllPurposeCluster("org", "cluster")));
+  }
+
+  @Test
+  public void testExecuteStatementBatchRejectsApcBeforeV10() throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    AllPurposeCluster cluster = new AllPurposeCluster("org", "cluster");
+    when(session.getSessionInfo())
+        .thenReturn(
+            ImmutableSessionInfo.builder()
+                .sessionId("session")
+                .computeResource(cluster)
+                .negotiatedProtocolVersion(42249L)
+                .build());
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    List<BatchParameterSet> parameterSets =
+        List.of(BatchParameterSet.from(Map.of(1, getSqlParam(1, 1, DatabricksTypeUtil.INT))));
+
+    assertThrows(
+        com.databricks.jdbc.exception.DatabricksValidationException.class,
+        () ->
+            databricksSdkClient.executeStatementBatch(
+                "INSERT INTO target VALUES (?)",
+                cluster,
+                parameterSets,
+                StatementType.UPDATE,
+                session,
+                null));
+    verify(apiClient, never()).serialize(any());
   }
 
   @Test
