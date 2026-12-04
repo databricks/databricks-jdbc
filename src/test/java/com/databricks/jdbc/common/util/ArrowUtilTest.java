@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
+import com.databricks.jdbc.model.core.ResultManifest;
 import java.io.ByteArrayInputStream;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -34,6 +35,16 @@ public class ArrowUtilTest {
 
     assertNotNull(result);
     assertEquals(0, result.length);
+  }
+
+  @Test
+  void testGetSerializedResultManifestSchemaRequiresArrowSchema() {
+    DatabricksParsingException exception =
+        assertThrows(
+            DatabricksParsingException.class,
+            () -> ArrowUtil.getSerializedResultManifestSchema(new ResultManifest()));
+
+    assertTrue(exception.getMessage().contains("missing arrow_schema"));
   }
 
   @Test
