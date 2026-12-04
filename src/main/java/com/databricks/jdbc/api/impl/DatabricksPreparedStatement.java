@@ -969,9 +969,13 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
    */
   private ResultSetMetaData getMetaDataFromDescribeQuery() throws DatabricksSQLException {
     String describeQuerySQL = "DESCRIBE QUERY " + surroundPlaceholdersWithQuotes(sql);
+    // Placeholders are quoted away above, so interpolated statements must not carry bindings.
+    boolean interpolate = shouldInterpolateParameters();
+    DatabricksParameterMetaData describeParameters =
+        interpolate ? new DatabricksParameterMetaData() : databricksParameterMetaData;
     try (DatabricksPreparedStatement preparedStatement =
             new DatabricksPreparedStatement(
-                connection, describeQuerySQL, interpolateParameters, databricksParameterMetaData);
+                connection, describeQuerySQL, interpolate, describeParameters);
         ResultSet metadataResultSet = preparedStatement.executeQuery(); ) {
       ArrayList<String> columnNames = new ArrayList<>();
       ArrayList<String> columnDataTypes = new ArrayList<>();
