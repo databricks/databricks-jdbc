@@ -460,16 +460,20 @@ WHEN a response has `manifest.format=ARROW_STREAM` THEN the driver reads Arrow I
 `chunk.attachment`; WHEN it has `manifest.format=COLUMN_BASED_SET` THEN the driver reads
 HIVE-shaped data from `chunk.columnar_data`. Both representations match the Thrift metadata result
 and work on the same connection. GIVEN internal catalog/schema SELECTs THEN their requests use
-`ARROW_BATCH`, omit the metadata-operation header, may send the fully-sync header under the
-existing setting, and decode through the ordinary query path. GIVEN `getProcedures` and
+`ARROW_BATCH`, omit the metadata-operation header, send
+`X-Databricks-Sea-Can-Run-Fully-Sync: true` when `EnableSeaSyncMetadata=1` and omit it when
+`EnableSeaSyncMetadata=0`, and decode through the ordinary query path. GIVEN `getProcedures` and
 `getProcedureColumns` THEN both use `ARROW_BATCH`, send their procedure operation header, omit
 `X-Databricks-Require-Thrift-Native-Metadata`, and pass the ordinary query result to their existing
 JDBC metadata converters. Warehouse metadata request fixtures remain unchanged.
 
 - AC6: GIVEN an APC-SEA session with `negotiated_protocol_version` below V8 WHEN a
-parameterized statement is executed THEN no native parameter bindings are sent. An empty
-parameter collection is acceptable and is equivalent to field omission unless the server contract
-distinguishes them. The same capability gate applies when the version is missing.
+parameterized statement is executed THEN no native parameter bindings are sent and the bound
+values reach the server through the existing client-interpolation and escaping path. A test asserts
+the captured SQL contains the escaped bound values (including quotes and backslashes) and no
+unbound `?` placeholder. An empty parameter collection is acceptable and is equivalent to field
+omission unless the server contract distinguishes them. The same capability gate applies when the
+version is missing.
 - AC7: GIVEN `UseThriftClient=0` and the APC flag ON on AIX/PowerPC with Arrow unavailable WHEN a
 connection is opened THEN the Arrow prerequisite takes precedence, the pre-connection routing
 decision selects Thrift.
@@ -546,8 +550,9 @@ behavior, including backend `affected_rows` expanded by `repeat_count`. GIVEN th
 fails THEN it does not claim a partial success. GIVEN V10 with `EnableNativeBatching=0` or no supported
 executor, or version 42248–42249 (V8–V9), THEN it sends one execution per set with native
 `parameters` and no `parameter_sets`. GIVEN a version below 42248 (below V8) or a missing version
-THEN it sends no native parameter bindings; an empty parameter collection is equivalent to field
-omission.
+THEN it sends no native parameter bindings and each set's captured SQL contains that set's bound
+values through the existing client-interpolation and escaping path, with no unbound `?`; an empty
+parameter collection is equivalent to field omission.
 For every non-native case, `EnableBatchedInserts=1` does not combine sets into a multi-row INSERT;
 update counts preserve input order and a failure stops subsequent sets.
 - AC18: GIVEN an APC-SEA statement with `setQueryTimeout(n)` WHEN it runs longer than `n`
@@ -571,7 +576,8 @@ metadata parameter has no effect.
 does not execute the third and throws `BatchUpdateException` with the first command's count.
 - AC23: GIVEN an APC CreateSession response with no `negotiated_protocol_version` WHEN a
 parameterized query or prepared batch is executed THEN the driver treats the capability as below
-V8 and sends no native `parameters` or `parameter_sets` bindings. An empty parameter collection is
+V8 and sends no native `parameters` or `parameter_sets` bindings; captured SQL contains the bound
+values through the existing client-interpolation and escaping path. An empty parameter collection is
 acceptable and is equivalent to omission unless the server contract distinguishes them.
 - AC24: GIVEN an APC-SEA connection with `EnableHeartbeat=1` WHEN a completed ResultSet remains
 open beyond multiple heartbeat intervals THEN no heartbeat task is scheduled, no
