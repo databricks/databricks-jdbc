@@ -535,7 +535,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
 
   @Override
   public boolean supportsNativeParameterBatching(IDatabricksComputeResource computeResource) {
-    return computeResource instanceof Warehouse || computeResource instanceof AllPurposeCluster;
+    return computeResource instanceof Warehouse;
   }
 
   @Override
@@ -551,9 +551,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
         "Executing native parameter batch with {} parameter sets on {}",
         parameterSets.size(),
         computeLogLabel(computeResource));
-    if (!supportsNativeParameterBatching(computeResource)) {
+    if (!supportsNativeParameterBatching(computeResource)
+        && !ApcParameterCapabilities.supportsNativeBatch(session)) {
       throw new DatabricksValidationException(
-          "Native parameter batching is only supported on SQL warehouses and all-purpose clusters");
+          "Native parameter batching requires a SQL warehouse or an APC SEA session negotiated at"
+              + " protocol V10 or later");
     }
     ExecuteStatementRequest request =
         getBatchRequest(

@@ -11,13 +11,11 @@ import static com.databricks.jdbc.common.util.SQLInterpolator.surroundPlaceholde
 import static com.databricks.jdbc.common.util.ValidationUtil.throwErrorIfNull;
 
 import com.databricks.jdbc.common.StatementType;
-import com.databricks.jdbc.common.TelemetryLogLevel;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.exception.*;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
-import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,7 +40,6 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
   private List<BatchParameterSet> batchParameterSets;
   private final boolean interpolateParameters;
   private final int CHUNK_SIZE = 8192;
-  private boolean parameterDowngradeRecorded;
 
   public DatabricksPreparedStatement(DatabricksConnection connection, String sql)
       throws DatabricksValidationException {
@@ -119,11 +116,6 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
 
     if (batchParameterSets.isEmpty()) {
       return new long[0];
-    }
-
-    if (ApcParameterCapabilities.isParameterDowngrade(connection.getSession())
-        && batchParameterSets.stream().anyMatch(set -> !set.isEmpty())) {
-      recordParameterDowngrade();
     }
 
     // Delegate batch execution to the dedicated batch executor
@@ -951,10 +943,6 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
   private DatabricksResultSet interpolateIfRequiredAndExecute(StatementType statementType)
       throws SQLException {
     boolean interpolate = shouldInterpolateParameters();
-    if (ApcParameterCapabilities.isParameterDowngrade(connection.getSession())
-        && !databricksParameterMetaData.getParameterBindings().isEmpty()) {
-      recordParameterDowngrade();
-    }
     String interpolatedSql =
         interpolate
             ? interpolateSQL(sql, this.databricksParameterMetaData.getParameterBindings())
@@ -969,21 +957,6 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
     return this.interpolateParameters
         || (ApcParameterCapabilities.isApcSea(connection.getSession())
             && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession()));
-  }
-
-  private void recordParameterDowngrade() {
-    String reason = ApcParameterCapabilities.downgradeReason(connection.getSession());
-    if (parameterDowngradeRecorded) {
-      LOGGER.debug("APC parameter downgrade: {}", reason);
-      return;
-    }
-    parameterDowngradeRecorded = true;
-    LOGGER.warn("APC parameter downgrade: {}", reason);
-    TelemetryHelper.exportFailureLog(
-        connection.getConnectionContext(),
-        "APC_PARAMETER_DOWNGRADE",
-        reason,
-        TelemetryLogLevel.WARN);
   }
 
   /**

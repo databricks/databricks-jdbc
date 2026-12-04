@@ -252,34 +252,30 @@ class PreparedStatementBatchExecutorTest {
   }
 
   @Test
-  void apcV9ExecutesEachSetWithNativeParametersWithoutRewriting() throws Exception {
+  void apcV9UsesLegacyMultiRowRewriteWhenEnabled() throws Exception {
     setApcProtocolVersion(42249L);
-    when(connection.getConnectionContext()).thenReturn(connectionContext);
+    setBatchedInsertsEnabled(true);
     when(connectionContext.isNativeBatchingEnabled()).thenReturn(false);
     List<BatchParameterSet> batch = createBatch(2);
-    when(statementExecutor.execute(eq(INSERT_SQL), anyMap(), eq(StatementType.UPDATE), eq(false)))
-        .thenReturn(firstResultSet, secondResultSet);
-    when(firstResultSet.getUpdateCount()).thenReturn(1L);
-    when(secondResultSet.getUpdateCount()).thenReturn(1L);
+    when(statementExecutor.execute(
+            eq(multiRowInsert(2)), anyMap(), eq(StatementType.UPDATE), eq(false)))
+        .thenReturn(firstResultSet);
 
     assertArrayEquals(
         new long[] {1, 1}, newExecutor(INSERT_SQL, false, nativeBatchExecutor).executeBatch(batch));
 
     verify(statementExecutor)
-        .execute(INSERT_SQL, batch.get(0).getParameterBindings(), StatementType.UPDATE, false);
-    verify(statementExecutor)
-        .execute(INSERT_SQL, batch.get(1).getParameterBindings(), StatementType.UPDATE, false);
+        .execute(eq(multiRowInsert(2)), anyMap(), eq(StatementType.UPDATE), eq(false));
   }
 
   @Test
-  void apcV7ExecutesEachSetWithInterpolatedParameters() throws Exception {
+  void apcV7UsesInterpolatedMultiRowRewriteWhenEnabled() throws Exception {
     setApcProtocolVersion(42247L);
-    when(connection.getConnectionContext()).thenReturn(connectionContext);
+    setBatchedInsertsEnabled(true);
+    when(connectionContext.getBatchInsertSize()).thenReturn(2);
     when(connectionContext.isNativeBatchingEnabled()).thenReturn(false);
     when(statementExecutor.execute(anyString(), anyMap(), eq(StatementType.UPDATE), eq(false)))
-        .thenReturn(firstResultSet, secondResultSet);
-    when(firstResultSet.getUpdateCount()).thenReturn(1L);
-    when(secondResultSet.getUpdateCount()).thenReturn(1L);
+        .thenReturn(firstResultSet);
     ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
     @SuppressWarnings("unchecked")
     ArgumentCaptor<Map<Integer, ImmutableSqlParameter>> parametersCaptor =
@@ -289,15 +285,13 @@ class PreparedStatementBatchExecutorTest {
         new long[] {1, 1},
         newExecutor(INSERT_SQL, false, nativeBatchExecutor).executeBatch(createBatch(2)));
 
-    verify(statementExecutor, org.mockito.Mockito.times(2))
+    verify(statementExecutor)
         .execute(
             sqlCaptor.capture(), parametersCaptor.capture(), eq(StatementType.UPDATE), eq(false));
     assertEquals(
-        List.of(
-            "INSERT INTO target (id, name) VALUES (1, 'name-1')",
-            "INSERT INTO target (id, name) VALUES (2, 'name-2')"),
-        sqlCaptor.getAllValues());
-    assertTrue(parametersCaptor.getAllValues().stream().allMatch(Map::isEmpty));
+        "INSERT INTO target (`id`, `name`) VALUES (1, 'name-1'), (2, 'name-2')",
+        sqlCaptor.getValue());
+    assertTrue(parametersCaptor.getValue().isEmpty());
   }
 
   @Test

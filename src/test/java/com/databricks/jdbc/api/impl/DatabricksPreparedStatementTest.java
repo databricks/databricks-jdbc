@@ -18,7 +18,6 @@ import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.StatementType;
-import com.databricks.jdbc.common.TelemetryLogLevel;
 import com.databricks.jdbc.common.Warehouse;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.common.util.SQLInterpolator;
@@ -29,7 +28,6 @@ import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
-import com.databricks.jdbc.telemetry.TelemetryHelper;
 import com.google.common.primitives.UnsignedLong;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -211,7 +209,7 @@ public class DatabricksPreparedStatementTest {
   }
 
   @Test
-  public void testApcBelowV8InterpolatesParametersAndReportsDowngrade() throws Exception {
+  public void testApcBelowV8InterpolatesParameters() throws Exception {
     IDatabricksConnectionContext context =
         DatabricksConnectionContext.parse(VALID_CLUSTER_URL, new Properties());
     DatabricksConnection apcConnection = mock(DatabricksConnection.class);
@@ -242,14 +240,7 @@ public class DatabricksPreparedStatementTest {
         new DatabricksPreparedStatement(apcConnection, "SELECT ?");
     statement.setInt(1, 7);
 
-    try (org.mockito.MockedStatic<TelemetryHelper> telemetry =
-        org.mockito.Mockito.mockStatic(TelemetryHelper.class)) {
-      assertSame(resultSet, statement.executeQuery());
-      telemetry.verify(
-          () ->
-              TelemetryHelper.exportFailureLog(
-                  context, "APC_PARAMETER_DOWNGRADE", "below V8", TelemetryLogLevel.WARN));
-    }
+    assertSame(resultSet, statement.executeQuery());
   }
 
   @Test
