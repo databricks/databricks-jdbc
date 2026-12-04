@@ -114,8 +114,7 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   - `DatabricksSdkClient` already sends `X-Databricks-Metadata-Operation-Type` for SEA metadata
   via `DatabricksMetadataQueryClient`. `ResultManifest` already has
   `is_native_metadata_result`, and `DatabricksResultSet` already uses it to select native-shaped
-  metadata; `ResultData` does not yet have `columnar_data`, and `ColumnInfo` has `type_text` but
-  not `type_json`.
+  metadata; `ResultData` does not yet have `columnar_data`.
   `DatabricksMetadataQueryClient` calls synchronous `executeStatement`; APC Thrift and non-APC
   SEA expose the same synchronous JDBC metadata surface.
   `ExecutionResultFactory` and `DatabricksResultSet` currently select only `ARROW_STREAM` and
@@ -829,7 +828,7 @@ record batches using `manifest.arrow_schema`; `row_offset` paging for APC.
   `chunk.columnar_data`.
 - `src/main/java/com/databricks/jdbc/model/core/` — driver-owned `SqlExecResultFormat`;
   `ArrowBatch`, `ColumnarData`/`ColumnVector` models, `arrow_batches` and `columnar_data` on
-  `ResultData`, and `type_json` on `ColumnInfo`. The manifest already has
+  `ResultData`. The manifest already has
   `is_native_metadata_result`; add `negotiated_protocol_version` to CreateSessionResponse in
   `model/client/sqlexec/`.
 - `src/main/java/com/databricks/jdbc/telemetry/` — preserve existing generic telemetry behavior.
@@ -845,7 +844,7 @@ record batches using `manifest.arrow_schema`; `row_offset` paging for APC.
 int64 row_count }`) and `chunk.columnar_data` (`ColumnarData { repeated ColumnVector columns }`,
 `ColumnVector { bytes null_mask; oneof values }`), plus
 `CreateSessionResponse.negotiated_protocol_version`; `ResultManifest.is_native_metadata_result`
-already exists. `ColumnInfo` gains `type_json` to support the nested Arrow type matrix.
+already exists. `ColumnInfo` is unchanged; nested Arrow types come from `manifest.arrow_schema`.
 - ExecuteStatement gains optional `parameter_sets`, an ordered array of objects each holding
   a `parameters` array. Native batch requests omit the mutually exclusive top-level `parameters`.
 - New driver-owned `SqlExecResultFormat` replaces the SDK `Format` in SEA request/response models,
@@ -878,10 +877,6 @@ the server-provided TTL (default 15 minutes,
 decoder silently corrupts `DatabaseMetaData` — gate strictly on `is_native_metadata_result`.
 - APC sessions below protocol V8 or with a missing version must not send native bindings. Existing
   non-native behavior is outside the APC parity contract.
-- Async null-catalog schemas and columns need more than one statement on older runtimes. Keep
-  fallback request ids and patterns in the metadata handle, use async requests throughout, and
-  compare combined JDBC rows with the synchronous fallback rather than treating the expected
-  parse-syntax error as final failure.
 - The existing `EnableBatchedInserts` legacy path can combine several prepared parameter sets;
   bypass it for APC whenever `parameter_sets` is unavailable so the one-execution-per-set contract
   in AC17 remains true. The native executor is currently unwired and must be added explicitly.
