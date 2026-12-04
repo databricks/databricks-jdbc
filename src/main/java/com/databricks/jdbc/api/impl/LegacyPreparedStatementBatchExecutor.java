@@ -181,7 +181,9 @@ class LegacyPreparedStatementBatchExecutor {
       BatchParameterSet batchParameterSet = batchParameterSets.get(sqlQueryIndex);
       try {
         Map<Integer, ImmutableSqlParameter> parameters = batchParameterSet.getParameterBindings();
-        boolean interpolate = shouldInterpolateParameters();
+        // Individual execution keeps native bindings for supportManyParameters=1; only APC
+        // sessions without native parameter support need client-side interpolation here.
+        boolean interpolate = requiresApcInterpolationFallback();
         String sqlToExecute = interpolate ? SQLInterpolator.interpolateSQL(sql, parameters) : sql;
         Map<Integer, ImmutableSqlParameter> parametersToSend =
             interpolate ? new HashMap<>() : parameters;
@@ -207,8 +209,11 @@ class LegacyPreparedStatementBatchExecutor {
   }
 
   private boolean shouldInterpolateParameters() {
-    return interpolateParameters
-        || (ApcParameterCapabilities.isApcSea(connection.getSession())
-            && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession()));
+    return interpolateParameters || requiresApcInterpolationFallback();
+  }
+
+  private boolean requiresApcInterpolationFallback() {
+    return ApcParameterCapabilities.isApcSea(connection.getSession())
+        && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession());
   }
 }

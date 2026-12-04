@@ -17,10 +17,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.databricks.jdbc.api.impl.ApcParameterCapabilities;
 import com.databricks.jdbc.api.impl.DatabricksResultSet;
 import com.databricks.jdbc.api.impl.DatabricksResultSetMetaData;
+import com.databricks.jdbc.api.impl.ImmutableSessionInfo;
+import com.databricks.jdbc.api.impl.ImmutableSqlParameter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
+import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.CommandName;
 import com.databricks.jdbc.common.IDatabricksComputeResource;
 import com.databricks.jdbc.common.MetadataOperationType;
@@ -36,12 +40,14 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -1651,6 +1657,64 @@ public class DatabricksMetadataQueryClientTest {
     assertEquals(GET_PROCEDURES_STATEMENT_ID, actualResult.getStatementId(), description);
     assertEquals(
         1, ((DatabricksResultSetMetaData) actualResult.getMetaData()).getTotalRows(), description);
+  }
+
+  @ParameterizedTest
+  @MethodSource("apcProcedureParameterParams")
+  void listProceduresOnApcUsesNegotiatedParameterSupport(
+      long protocolVersion, String expectedSql, int expectedParamCount) throws SQLException {
+    AllPurposeCluster cluster = new AllPurposeCluster("org", "cluster");
+    IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
+    when(context.supportManyParameters()).thenReturn(false);
+    when(session.getConnectionContext()).thenReturn(context);
+    when(session.getComputeResource()).thenReturn(cluster);
+    when(session.getSessionInfo())
+        .thenReturn(
+            ImmutableSessionInfo.builder()
+                .sessionId("session")
+                .computeResource(cluster)
+                .negotiatedProtocolVersion(protocolVersion)
+                .build());
+    DatabricksMetadataQueryClient metadataClient = new DatabricksMetadataQueryClient(mockClient);
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<Integer, ImmutableSqlParameter>> paramsCaptor =
+        ArgumentCaptor.forClass(Map.class);
+    when(mockClient.executeStatement(
+            eq(expectedSql),
+            eq(cluster),
+            paramsCaptor.capture(),
+            eq(StatementType.METADATA),
+            eq(session),
+            any(),
+            eq(MetadataOperationType.GET_PROCEDURES)))
+        .thenReturn(mockedResultSet);
+    when(mockedResultSet.next()).thenReturn(false);
+    doReturn(5).when(mockedMetaData).getColumnCount();
+    when(mockedResultSet.getMetaData()).thenReturn(mockedMetaData);
+
+    metadataClient.listProcedures(session, TEST_CATALOG, TEST_SCHEMA, TEST_PROCEDURE_PATTERN);
+
+    assertEquals(expectedParamCount, paramsCaptor.getValue().size());
+  }
+
+  private static Stream<Arguments> apcProcedureParameterParams() {
+    String prefix =
+        "SELECT routine_catalog, routine_schema, routine_name, comment, specific_name"
+            + " FROM `catalog1`.information_schema.routines"
+            + " WHERE routine_type = 'PROCEDURE'";
+    String suffix = " ORDER BY routine_catalog, routine_schema, routine_name";
+    return Stream.of(
+        Arguments.of(
+            ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION - 1,
+            prefix
+                + " AND routine_schema LIKE 'testSchema'"
+                + " AND routine_name LIKE 'procedurePattern'"
+                + suffix,
+            0),
+        Arguments.of(
+            ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION,
+            prefix + " AND routine_schema LIKE ?" + " AND routine_name LIKE ?" + suffix,
+            2));
   }
 
   // ==================== listProcedureColumns tests ====================
