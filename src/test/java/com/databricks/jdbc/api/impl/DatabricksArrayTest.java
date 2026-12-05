@@ -7,12 +7,18 @@ import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Time;
 import java.sql.Timestamp;
+import java.time.LocalTime;
 import java.util.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -24,13 +30,15 @@ public class DatabricksArrayTest {
   @BeforeEach
   public void setUp() {
     // Initialize Mockito's MockedStatic for MetadataParser before each test
-    metadataParserMock = Mockito.mockStatic(MetadataParser.class);
+    ComplexTypePlan.CACHE.invalidateAll();
+    metadataParserMock = Mockito.mockStatic(MetadataParser.class, CALLS_REAL_METHODS);
   }
 
   @AfterEach
   public void tearDown() {
     // Close the MockedStatic context after each test
     metadataParserMock.close();
+    ComplexTypePlan.CACHE.invalidateAll();
   }
 
   /**
@@ -68,7 +76,8 @@ public class DatabricksArrayTest {
     assertEquals("cherry", convertedElements[2], "Third element should be 'cherry'");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /** Test the constructor with nested STRUCT elements. */
@@ -129,10 +138,10 @@ public class DatabricksArrayTest {
 
     // Verify that the mocks were called as expected
     metadataParserMock.verify(
-        () -> MetadataParser.parseArrayMetadata("ARRAY<STRUCT<id:INT,name:STRING>>"), times(1));
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRUCT<id:INT,name:STRING>>"),
+        atLeastOnce());
     metadataParserMock.verify(
-        () -> MetadataParser.parseStructMetadata("STRUCT<id:INT,name:STRING>"),
-        times(2)); // Called for each struct
+        () -> MetadataParser.parseStructMetadata("STRUCT<id:INT,name:STRING>"), atLeastOnce());
   }
 
   /** Test the constructor with nested ARRAY elements. */
@@ -186,10 +195,9 @@ public class DatabricksArrayTest {
 
     // Verify that the mocks were called as expected
     metadataParserMock.verify(
-        () -> MetadataParser.parseArrayMetadata("ARRAY<ARRAY<STRING>>"), times(1));
+        () -> MetadataParser.parseArrayMetadata("ARRAY<ARRAY<STRING>>"), atLeastOnce());
     metadataParserMock.verify(
-        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"),
-        times(2)); // Called for each inner array
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /**
@@ -228,7 +236,8 @@ public class DatabricksArrayTest {
 
     // Verify that the mock was called once with the correct metadata
     metadataParserMock.verify(
-        () -> MetadataParser.parseArrayMetadata("ARRAY<STRUCT<id:INT,name:STRING>>"), times(1));
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRUCT<id:INT,name:STRING>>"),
+        atLeastOnce());
   }
 
   /**
@@ -266,7 +275,7 @@ public class DatabricksArrayTest {
 
     // Verify that the mock was called once with the correct metadata
     metadataParserMock.verify(
-        () -> MetadataParser.parseArrayMetadata("ARRAY<ARRAY<STRING>>"), times(1));
+        () -> MetadataParser.parseArrayMetadata("ARRAY<ARRAY<STRING>>"), atLeastOnce());
   }
 
   /** Test the constructor with null metadata. Expects NullPointerException. */
@@ -294,7 +303,7 @@ public class DatabricksArrayTest {
         "Exception message should indicate that metadata cannot be null");
 
     // Verify that the mock was called once with null metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata(null), times(1));
+    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata(null), atLeastOnce());
   }
 
   /** Test the constructor with an empty array. */
@@ -320,7 +329,8 @@ public class DatabricksArrayTest {
     assertEquals(0, convertedElements.length, "Array should be empty");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /** Test the constructor with null elements within the array. */
@@ -349,7 +359,8 @@ public class DatabricksArrayTest {
     assertEquals("cherry", convertedElements[2], "Third element should be 'cherry'");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /** Test the constructor with elements requiring type conversion from String to Integer. */
@@ -378,7 +389,7 @@ public class DatabricksArrayTest {
     assertEquals(3, convertedElements[2], "Third element should be 3");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<INT>"), times(1));
+    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<INT>"), atLeastOnce());
   }
 
   /** Test the constructor with binary type elements. */
@@ -408,7 +419,8 @@ public class DatabricksArrayTest {
         "binary2".getBytes(), (byte[]) convertedElements[1], "Second binary element should match");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<BINARY>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<BINARY>"), atLeastOnce());
   }
 
   /** Test the constructor with DATE type elements. */
@@ -442,7 +454,8 @@ public class DatabricksArrayTest {
         "Second date element should be '2024-12-31'");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<DATE>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<DATE>"), atLeastOnce());
   }
 
   /** Test the constructor with TIMESTAMP type elements. */
@@ -477,7 +490,7 @@ public class DatabricksArrayTest {
 
     // Verify that the mock was called once with the correct metadata
     metadataParserMock.verify(
-        () -> MetadataParser.parseArrayMetadata("ARRAY<TIMESTAMP>"), times(1));
+        () -> MetadataParser.parseArrayMetadata("ARRAY<TIMESTAMP>"), atLeastOnce());
   }
 
   /** Test the constructor with BOOLEAN type elements. */
@@ -507,7 +520,8 @@ public class DatabricksArrayTest {
     assertEquals(false, convertedElements[3], "Fourth boolean element should be false");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<BOOLEAN>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<BOOLEAN>"), atLeastOnce());
   }
 
   /** Test the constructor with DECIMAL type elements. */
@@ -539,7 +553,8 @@ public class DatabricksArrayTest {
         new BigDecimal("30.00"), convertedElements[2], "Third decimal element should be 30.00");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<DECIMAL>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<DECIMAL>"), atLeastOnce());
   }
 
   /**
@@ -729,6 +744,31 @@ public class DatabricksArrayTest {
         assertEquals("cherry", rs.getObject(2));
         assertFalse(rs.next());
       }
+    }
+  }
+
+  @Test
+  public void getResultSet_DecimalElementsShouldUsePlainText() throws SQLException {
+    metadataParserMock
+        .when(() -> MetadataParser.parseArrayMetadata("ARRAY<DECIMAL(20,7)>"))
+        .thenReturn("DECIMAL(20,7)");
+    DatabricksArray decimalArray =
+        new DatabricksArray(
+            Arrays.asList("0.0000001", "0.0000000", "-0.0000001", 1e-7, 0.0, 1.5),
+            "ARRAY<DECIMAL(20,7)>");
+    String[] expectedValues = {
+      "0.0000001", "0.0000000", "-0.0000001", "0.0000001", "0.0000000", "1.5000000"
+    };
+    try (java.sql.ResultSet resultSet = decimalArray.getResultSet()) {
+      assertEquals("DECIMAL(20,7)", resultSet.getMetaData().getColumnTypeName(2));
+      assertEquals(7, resultSet.getMetaData().getScale(2));
+      for (String expected : expectedValues) {
+        assertTrue(resultSet.next());
+        assertEquals(expected, resultSet.getString(2));
+        assertEquals(expected, resultSet.getString("VALUE"));
+        assertEquals(expected, resultSet.getObject(2, String.class));
+      }
+      assertFalse(resultSet.next());
     }
   }
 
@@ -948,7 +988,8 @@ public class DatabricksArrayTest {
     assertEquals("cherry", convertedElements[2], "Third element should be 'cherry'");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /** Test the getArray(long index, int count) method with valid subset. */
@@ -978,7 +1019,8 @@ public class DatabricksArrayTest {
     assertEquals("date", subset[2], "Third element of subset should be 'date'");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /**
@@ -1007,7 +1049,8 @@ public class DatabricksArrayTest {
             "getArray(index, count) should throw ArrayIndexOutOfBoundsException for out-of-bounds index");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /** Test the getBaseTypeName() method. */
@@ -1028,7 +1071,8 @@ public class DatabricksArrayTest {
     assertEquals("STRING", baseTypeName, "getBaseTypeName() should return the element type name");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   /** Test the getBaseType() method. */
@@ -1050,7 +1094,8 @@ public class DatabricksArrayTest {
         java.sql.Types.VARCHAR, baseType, "getBaseType() should return the element JDBC type");
 
     // Verify that the mock was called once with the correct metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   @Test
@@ -1148,7 +1193,8 @@ public class DatabricksArrayTest {
         "DatabricksArray.toString() should produce a JSON-like array with quoted string elements");
 
     // Verify that parseArrayMetadata was called once for this metadata
-    metadataParserMock.verify(() -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), times(1));
+    metadataParserMock.verify(
+        () -> MetadataParser.parseArrayMetadata("ARRAY<STRING>"), atLeastOnce());
   }
 
   @Test
@@ -1296,5 +1342,93 @@ public class DatabricksArrayTest {
         "[{\"id\":1,\"created_at\":\"2024-01-01 12:30:45.123\"},{\"id\":2,\"created_at\":\"2024-02-15 08:15:30.456\"}]";
     assertEquals(
         expected, actual, "Nested structures should properly quote timestamps at all levels");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {6, 9})
+  void timeElementResultSetKeepsExactTextAndFollowsMutation(int precision) throws Exception {
+    String fraction = precision == 6 ? "123456" : "123456789";
+    String lastFraction = precision == 6 ? "999999" : "999999999";
+    DatabricksArray array =
+        new ComplexDataTypeParser()
+            .parseJsonStringToDbArray(
+                "[\"09:15:00."
+                    + fraction
+                    + "\",null,\"00:00:00\",\"23:59:59."
+                    + lastFraction
+                    + "\"]",
+                "ARRAY<TIME(" + precision + ")>");
+    try (ResultSet result = array.getResultSet()) {
+      assertTrue(result.next());
+      assertEquals("09:15:00." + fraction, result.getString(2));
+      assertTimeElementGetters(result, "09:15:00." + fraction);
+      assertEquals(result.getString(2), result.getString("VALUE"));
+      assertFalse(result.wasNull());
+      assertInstanceOf(Time.class, result.getObject(2));
+      assertEquals(123, Math.floorMod(result.getTime(2).getTime(), 1000L));
+      assertEquals(123, Math.floorMod(((Time) result.getObject(2)).getTime(), 1000L));
+      assertEquals(result.getTime(2), result.getObject(2, Time.class));
+      ((Time) ((Object[]) array.getArray())[0]).setTime(Time.valueOf("12:34:56").getTime());
+      assertEquals("12:34:56", result.getString(2));
+      assertTimeElementGetters(result, "12:34:56");
+      assertEquals(LocalTime.of(12, 34, 56), result.getObject(2, LocalTime.class));
+      assertTrue(result.next());
+      assertNull(result.getString(2));
+      assertTrue(result.wasNull());
+      assertTimeElementGetters(result, null);
+      assertNull(result.getTime(2));
+      assertNull(result.getObject(2));
+      assertTrue(result.next());
+      assertEquals("00:00:00", result.getString(2));
+      assertTimeElementGetters(result, "00:00:00");
+      assertFalse(result.wasNull());
+      assertTrue(result.next());
+      assertEquals("23:59:59." + lastFraction, result.getString(2));
+      assertTimeElementGetters(result, "23:59:59." + lastFraction);
+      assertFalse(result.next());
+    }
+    try (ResultSet result =
+        array.getResultSet(4, 1, Collections.singletonMap("TIME", LocalTime.class))) {
+      assertTrue(result.next());
+      assertEquals(4L, result.getLong(1));
+      assertEquals("23:59:59." + lastFraction, result.getString(2));
+      assertEquals(LocalTime.parse("23:59:59." + lastFraction), result.getObject(2));
+      assertTimeElementGetters(result, "23:59:59." + lastFraction);
+    }
+  }
+
+  private static void assertTimeElementGetters(ResultSet result, String clock) throws Exception {
+    Timestamp timestamp = clock == null ? null : Timestamp.valueOf("1970-01-01 " + clock);
+    assertAll(
+        () -> assertEquals(clock, result.getObject(2, String.class)),
+        () -> assertEquals(clock, result.getObject("VALUE", String.class)),
+        () ->
+            assertEquals(
+                clock, result.getObject(2, Collections.singletonMap("TIME", String.class))),
+        () ->
+            assertEquals(
+                clock, result.getObject("VALUE", Collections.singletonMap("TIME", String.class))),
+        () -> assertEquals(timestamp, result.getTimestamp(2)),
+        () -> assertEquals(timestamp, result.getTimestamp("VALUE")),
+        () -> assertEquals(timestamp, result.getObject(2, Timestamp.class)),
+        () ->
+            assertEquals(
+                timestamp, result.getObject(2, Collections.singletonMap("TIME", Timestamp.class))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getCharacterStream(2))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getCharacterStream("VALUE"))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getAsciiStream(2))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getAsciiStream("VALUE"))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getUnicodeStream(2))),
+        () -> assertEquals(clock, TimeFixtures.read(result.getUnicodeStream("VALUE"))));
+    assertEquals(clock == null, result.wasNull());
+    assertAll(
+        () -> assertThrows(SQLFeatureNotSupportedException.class, () -> result.getNString(2)),
+        () -> assertThrows(SQLFeatureNotSupportedException.class, () -> result.getNString("VALUE")),
+        () ->
+            assertThrows(
+                SQLFeatureNotSupportedException.class, () -> result.getNCharacterStream(2)),
+        () ->
+            assertThrows(
+                SQLFeatureNotSupportedException.class, () -> result.getNCharacterStream("VALUE")));
   }
 }

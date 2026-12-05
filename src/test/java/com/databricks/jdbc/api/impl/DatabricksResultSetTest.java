@@ -16,6 +16,8 @@ import com.databricks.jdbc.api.ExecutionState;
 import com.databricks.jdbc.api.IDatabricksGeospatial;
 import com.databricks.jdbc.api.IDatabricksResultSet;
 import com.databricks.jdbc.api.IExecutionStatus;
+import com.databricks.jdbc.api.impl.arrow.ArrowResult;
+import com.databricks.jdbc.api.impl.arrow.ChunkProvider;
 import com.databricks.jdbc.api.impl.converters.ConverterHelper;
 import com.databricks.jdbc.api.impl.volume.VolumeOperationResult;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
@@ -31,6 +33,7 @@ import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
+import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.core.ResultSchema;
@@ -39,7 +42,6 @@ import com.databricks.jdbc.model.telemetry.StatementTelemetryDetails;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.latency.TelemetryCollector;
 import com.databricks.jdbc.telemetry.latency.TelemetryCollectorManager;
-import com.databricks.sdk.service.sql.Format;
 import com.databricks.sdk.service.sql.ServiceError;
 import com.databricks.sdk.service.sql.StatementState;
 import java.io.*;
@@ -55,6 +57,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -147,6 +152,48 @@ public class DatabricksResultSetTest {
   }
 
   @Test
+  void testUnknownTotalArrowResultCursorAndChunkProvider() throws SQLException {
+    ArrowResult arrowResult = mock(ArrowResult.class);
+    ChunkProvider chunkProvider = mock(ChunkProvider.class);
+    long[] currentRow = {-1};
+    int[] nextCalls = {0};
+    when(arrowResult.getCurrentRow()).thenAnswer(ignored -> currentRow[0]);
+    when(arrowResult.next())
+        .thenAnswer(
+            ignored -> {
+              if (nextCalls[0]++ == 0) {
+                currentRow[0] = 0;
+                return true;
+              }
+              return false;
+            });
+    when(arrowResult.hasNext()).thenReturn(false);
+    when(arrowResult.getChunkProvider()).thenReturn(chunkProvider);
+    when(mockedResultSetMetadata.hasKnownTotalRows()).thenReturn(false);
+    lenient().when(mockedResultSetMetadata.getTotalRows()).thenReturn(-1L);
+    when(mockedResultSetMetadata.getColumnNameIndex(AFFECTED_ROWS_COUNT)).thenReturn(1);
+    DatabricksResultSet resultSet =
+        new DatabricksResultSet(
+            new StatementStatus().setState(StatementState.SUCCEEDED),
+            STATEMENT_ID,
+            StatementType.QUERY,
+            null,
+            arrowResult,
+            mockedResultSetMetadata,
+            false);
+
+    assertFalse(resultSet.isAfterLast());
+    assertFalse(resultSet.isLast());
+    assertTrue(resultSet.next());
+    assertFalse(resultSet.isAfterLast());
+    assertTrue(resultSet.isLast());
+    assertTrue(resultSet.hasUpdateCount());
+    assertSame(chunkProvider, resultSet.getChunkProvider().orElseThrow());
+    assertFalse(resultSet.next());
+    assertTrue(resultSet.isAfterLast());
+  }
+
+  @Test
   void testAbsolute() throws SQLException {
     DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
     assertThrows(DatabricksSQLFeatureNotSupportedException.class, () -> resultSet.absolute(0));
@@ -230,6 +277,72 @@ public class DatabricksResultSetTest {
     // Test with column label
     when(mockedResultSetMetadata.getColumnNameIndex("columnLabel")).thenReturn(1);
     assertEquals("     test     ", resultSet.getString("columnLabel"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "0.0000000",
+        "0.0000001",
+        "-0.0000001",
+        "0.0000000001",
+        "0.00000000000000000000000000000000000001",
+        "0.00000000000000000000000000000000000000",
+        "0.50",
+        "-0.05",
+        "100.00",
+        "123456789012345678901234567.89"
+      })
+  void testDecimalTextGettersPreservePlainNotationAndScale(String expected) throws Exception {
+    BigDecimal decimal = new BigDecimal(expected);
+    String typeName = "DECIMAL(38," + decimal.scale() + ")";
+    ColumnInfo column =
+        inlineColumn("decimalColumn", ColumnInfoTypeName.DECIMAL, typeName, 0)
+            .setTypePrecision(38L)
+            .setTypeScale((long) decimal.scale());
+    Collection<Collection<String>> rows =
+        List.of(
+            Collections.singletonList(expected),
+            Collections.singletonList(null),
+            Collections.singletonList(expected));
+    try (DatabricksResultSet resultSet = getInlineResultSet(false, List.of(column), rows)) {
+      assertEquals(typeName, resultSet.getMetaData().getColumnTypeName(1));
+      assertEquals(decimal.scale(), resultSet.getMetaData().getScale(1));
+      assertEquals(expected, resultSet.getString(1));
+      assertEquals(expected, resultSet.getString("decimalColumn"));
+      assertFalse(resultSet.wasNull());
+      assertEquals(expected, resultSet.getObject(1, String.class));
+      assertEquals(expected, resultSet.getObject("decimalColumn", String.class));
+      Map<String, Class<?>> typeMap = Map.of(typeName, String.class);
+      assertEquals(expected, resultSet.getObject(1, typeMap));
+      assertEquals(expected, resultSet.getObject("decimalColumn", typeMap));
+      assertEquals(expected, resultSet.getObject(1, Object.class));
+      assertEquals(expected, resultSet.getObject(1, Number.class));
+      try (BufferedReader characters = new BufferedReader(resultSet.getCharacterStream(1));
+          BufferedReader labelCharacters =
+              new BufferedReader(resultSet.getCharacterStream("decimalColumn"));
+          BufferedReader ascii =
+              new BufferedReader(new InputStreamReader(resultSet.getAsciiStream(1)));
+          BufferedReader labelAscii =
+              new BufferedReader(
+                  new InputStreamReader(resultSet.getAsciiStream("decimalColumn")))) {
+        assertEquals(expected, characters.readLine());
+        assertEquals(expected, labelCharacters.readLine());
+        assertEquals(expected, ascii.readLine());
+        assertEquals(expected, labelAscii.readLine());
+      }
+      assertEquals(decimal, resultSet.getObject(1));
+      assertEquals(decimal, resultSet.getObject("decimalColumn"));
+      assertEquals(decimal, resultSet.getObject(1, BigDecimal.class));
+      assertTrue(resultSet.next());
+      assertNull(resultSet.getString(1));
+      assertTrue(resultSet.wasNull());
+      assertTrue(resultSet.next());
+      assertEquals(expected, resultSet.getString("decimalColumn"));
+      assertFalse(resultSet.wasNull());
+      assertEquals(decimal, resultSet.getObject(1));
+      assertFalse(resultSet.next());
+    }
   }
 
   @Test
@@ -396,6 +509,76 @@ public class DatabricksResultSetTest {
     when(mockedExecutionResult.getObject(1)).thenReturn(new BigDecimal("123.423123"));
     when(mockedResultSetMetadata.getColumnNameIndex("columnLabel")).thenReturn(2);
     assertEquals(new BigDecimal("123.423123"), resultSet.getBigDecimal("columnLabel"));
+  }
+
+  @Test
+  void testGetBigDecimalByLabelWithScaleReturnsNull() throws SQLException {
+    when(mockedResultSetMetadata.getColumnNameIndex("decimalColumn")).thenReturn(1);
+    when(mockedExecutionResult.getObject(0)).thenReturn(null);
+    DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
+    assertNull(resultSet.getBigDecimal(1, 2));
+    assertTrue(resultSet.wasNull());
+    assertNull(resultSet.getBigDecimal("decimalColumn", 2));
+    assertTrue(resultSet.wasNull());
+  }
+
+  @Test
+  void testGetBigDecimalByLabelWithScaleRejectsMissingColumn() throws SQLException {
+    when(mockedResultSetMetadata.getColumnNameIndex("missing")).thenReturn(-1);
+    DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
+    DatabricksSQLException exception =
+        assertThrows(DatabricksSQLException.class, () -> resultSet.getBigDecimal("missing", 2));
+    assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), exception.getSQLState());
+    assertEquals(0, exception.getErrorCode());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "123.4500, 2, 123.45",
+    "123.4500, 6, 123.450000",
+    "-123.4500, 2, -123.45",
+    "123.0000, 0, 123",
+    "0.0000, 2, 0.00",
+    "123.4500, 4, 123.4500",
+    "123.4567, 2, 123.46",
+    "123.4450, 2, 123.45",
+    "-123.4550, 2, -123.46",
+    "9007199254740993.5550, 2, 9007199254740993.56"
+  })
+  void testGetBigDecimalByLabelUsesRequestedScale(String input, int scale, String expected)
+      throws SQLException {
+    when(mockedResultSetMetadata.getColumnType(1)).thenReturn(Types.DECIMAL);
+    when(mockedResultSetMetadata.getScale(1)).thenReturn(4);
+    when(mockedResultSetMetadata.getColumnNameIndex("decimalColumn")).thenReturn(1);
+    DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
+    for (Object value : new Object[] {new BigDecimal(input), input}) {
+      when(mockedExecutionResult.getObject(0)).thenReturn(value);
+      assertEquals(new BigDecimal(input), resultSet.getBigDecimal(1));
+      assertEquals(new BigDecimal(input), resultSet.getBigDecimal("decimalColumn"));
+      assertEquals(new BigDecimal(expected), resultSet.getBigDecimal(1, scale));
+      assertEquals(new BigDecimal(expected), resultSet.getBigDecimal("decimalColumn", scale));
+      assertFalse(resultSet.wasNull());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {Types.FLOAT, Types.DOUBLE})
+  void testGetBigDecimalByLabelPreservesFloatingPointPrecision(int columnType) throws SQLException {
+    when(mockedResultSetMetadata.getColumnType(1)).thenReturn(columnType);
+    when(mockedResultSetMetadata.getColumnNameIndex("decimalColumn")).thenReturn(1);
+    Number value;
+    BigDecimal expected;
+    if (columnType == Types.FLOAT) {
+      value = 123.423123f;
+      expected = new BigDecimal("123.42313");
+    } else {
+      value = 123.423123d;
+      expected = new BigDecimal("123.423123");
+    }
+    when(mockedExecutionResult.getObject(0)).thenReturn(value);
+    DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
+    assertEquals(expected, resultSet.getBigDecimal(1, 2));
+    assertEquals(expected, resultSet.getBigDecimal("decimalColumn", 2));
   }
 
   @Test
@@ -1881,23 +2064,32 @@ public class DatabricksResultSetTest {
    */
   private DatabricksResultSet getInlineResultSet(boolean strictGetObjectConversion)
       throws SQLException {
-    when(session.getConnectionContext()).thenReturn(databricksConnectionContext);
-    when(databricksConnectionContext.isStrictGetObjectConversionEnabled())
-        .thenReturn(strictGetObjectConversion);
     List<ColumnInfo> columns =
         List.of(
             inlineColumn("s", ColumnInfoTypeName.STRING, "STRING", 0),
             inlineColumn("i", ColumnInfoTypeName.INT, "INT", 1),
             inlineColumn("ts", ColumnInfoTypeName.TIMESTAMP, "TIMESTAMP", 2),
             inlineColumn("n", ColumnInfoTypeName.STRING, "STRING", 3));
+    Collection<Collection<String>> rows =
+        List.of(Arrays.asList("abc", "5", "2026-01-01 05:00:00", null));
+    return getInlineResultSet(strictGetObjectConversion, columns, rows);
+  }
+
+  private DatabricksResultSet getInlineResultSet(
+      boolean strictGetObjectConversion,
+      List<ColumnInfo> columns,
+      Collection<Collection<String>> rows)
+      throws SQLException {
+    when(session.getConnectionContext()).thenReturn(databricksConnectionContext);
+    when(databricksConnectionContext.isStrictGetObjectConversionEnabled())
+        .thenReturn(strictGetObjectConversion);
     ResultManifest manifest =
         new ResultManifest()
             .setFormat(Format.JSON_ARRAY)
             .setTotalChunkCount(1L)
-            .setTotalRowCount(1L)
-            .setSchema(new ResultSchema().setColumns(columns).setColumnCount(4L));
-    Collection<Collection<String>> rows =
-        List.of(Arrays.asList("abc", "5", "2026-01-01 05:00:00", null));
+            .setTotalRowCount((long) rows.size())
+            .setSchema(
+                new ResultSchema().setColumns(columns).setColumnCount((long) columns.size()));
     DatabricksResultSet resultSet =
         new DatabricksResultSet(
             new StatementStatus().setState(StatementState.SUCCEEDED),

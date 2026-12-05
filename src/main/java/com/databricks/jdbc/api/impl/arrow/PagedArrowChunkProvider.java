@@ -1,10 +1,7 @@
 package com.databricks.jdbc.api.impl.arrow;
 
-import static com.databricks.jdbc.common.util.DecompressionUtil.decompressLazy;
-
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
-import com.databricks.jdbc.common.CompressionCodec;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksSQLException;
@@ -13,7 +10,6 @@ import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
-import java.io.InputStream;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
@@ -31,13 +27,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * ThriftStreamingProvider} for consistency: uses Lock + Condition for signaling, ConcurrentHashMap
  * for indexed batch storage, and explicit batchesInMemory tracking for backpressure.
  *
- * <p>Used when UseBoundedSeaApi=1 AND EnableQueryResultDownload=0.
+ * <p>Used for paged inline Arrow results.
  */
-class SeaInlineArrowChunkProvider implements ChunkProvider {
+class PagedArrowChunkProvider implements ChunkProvider {
 
   private static final JdbcLogger LOGGER =
-      JdbcLoggerFactory.getLogger(SeaInlineArrowChunkProvider.class);
-  private static final String PREFETCH_THREAD_NAME = "sea-inline-prefetcher";
+      JdbcLoggerFactory.getLogger(PagedArrowChunkProvider.class);
+  private static final String PREFETCH_THREAD_NAME = "paged-arrow-prefetcher";
 
   // Configuration
   private final int maxBatchesInMemory;
@@ -46,7 +42,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
   // Dependencies
   private final IDatabricksSession session;
   private final StatementId statementId;
-  private final CompressionCodec compressionCodec;
+  private final PageDecoder decoder;
 
   // Indexed chunk storage (mirrors ThriftStreamingProvider's ConcurrentHashMap<Long, Batch>)
   private final ConcurrentMap<Long, ArrowResultChunk> chunks = new ConcurrentHashMap<>();
@@ -77,15 +73,28 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
   // Prefetch thread
   private final Thread prefetchThread;
 
-  SeaInlineArrowChunkProvider(
+  PagedArrowChunkProvider(
       ResultData initialResultData,
       ResultManifest resultManifest,
       StatementId statementId,
       IDatabricksSession session)
       throws DatabricksSQLException {
+    this(
+        initialResultData,
+        statementId,
+        session,
+        new ArrowStreamPageDecoder(resultManifest.getResultCompression()));
+  }
+
+  PagedArrowChunkProvider(
+      ResultData initialResultData,
+      StatementId statementId,
+      IDatabricksSession session,
+      PageDecoder decoder)
+      throws DatabricksSQLException {
     this.session = session;
     this.statementId = statementId;
-    this.compressionCodec = resultManifest.getResultCompression();
+    this.decoder = decoder;
 
     IDatabricksConnectionContext ctx = session.getConnectionContext();
     int configuredMax = ctx.getThriftMaxBatchesInMemory();
@@ -101,7 +110,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
     // Process initial chunk — use index 0 as the canonical key for the first inline chunk
     long initialChunkIndex = 0L;
     ArrowResultChunk firstChunk = processResultData(initialResultData);
-    long rowCount = initialResultData.getRowCount() != null ? initialResultData.getRowCount() : 0;
+    long rowCount = decoder.getRowCount(initialResultData, firstChunk);
     long rowOffset =
         initialResultData.getRowOffset() != null ? initialResultData.getRowOffset() : 0;
     totalRowCount.addAndGet(rowCount);
@@ -128,7 +137,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
     notifyConsumerAdvanced();
 
     LOGGER.debug(
-        "SeaInlineArrowChunkProvider created: statement={}, maxBatches={}, endOfStream={}",
+        "PagedArrowChunkProvider created: statement={}, maxBatches={}, endOfStream={}",
         statementId.toSQLExecStatementId(),
         maxBatchesInMemory,
         endOfStream);
@@ -200,7 +209,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
   public void close() {
     if (closed) return;
 
-    LOGGER.debug("Closing SeaInlineArrowChunkProvider, total rows: {}", totalRowCount.get());
+    LOGGER.debug("Closing PagedArrowChunkProvider, total rows: {}", totalRowCount.get());
     closed = true;
 
     notifyConsumerAdvanced();
@@ -303,7 +312,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
     ResultData resultData = client.getResultChunksData(statementId, chunkIndex, rowOffset);
 
     ArrowResultChunk chunk = processResultData(resultData);
-    long rowCount = resultData.getRowCount() != null ? resultData.getRowCount() : 0;
+    long rowCount = decoder.getRowCount(resultData, chunk);
 
     // Store chunk, enqueue for consumption, and update state
     chunks.put(chunkIndex, chunk);
@@ -471,25 +480,7 @@ class SeaInlineArrowChunkProvider implements ChunkProvider {
     }
   }
 
-  // ==================== Data Processing ====================
-
-  /**
-   * Creates an ArrowResultChunk from attachment bytes using streaming decompression. The
-   * decompressed data is never fully materialized in memory — LZ4FrameInputStream decompresses
-   * lazily as ArrowStreamReader reads batches.
-   */
   private ArrowResultChunk processResultData(ResultData resultData) throws DatabricksSQLException {
-    byte[] attachment = resultData.getAttachment();
-    if (attachment == null || attachment.length == 0) {
-      throw new DatabricksSQLException(
-          "No inline Arrow data (attachment) in result",
-          DatabricksDriverErrorCode.RESULT_SET_ERROR);
-    }
-
-    InputStream decompressedStream =
-        decompressLazy(attachment, compressionCodec, "SEA inline Arrow chunk decompression");
-
-    long rowCount = resultData.getRowCount() != null ? resultData.getRowCount() : 0;
-    return ArrowResultChunk.builder().withInputStream(decompressedStream, rowCount).build();
+    return decoder.decode(resultData);
   }
 }

@@ -1,5 +1,7 @@
 package com.databricks.jdbc.common.util;
 
+import java.util.regex.Pattern;
+
 /**
  * This class consists of utility functions with respect to wildcard strings that are required in
  * building SQL queries
@@ -97,37 +99,113 @@ public class WildcardUtil {
       return null;
     }
     StringBuilder builder = new StringBuilder();
-    boolean escapeNext = false; // Flag to check if the next character is escaped
-    for (int i = 0; i < pattern.length(); i++) {
-      char ch = pattern.charAt(i);
+    scanJdbcPattern(
+        pattern,
+        (character, wildcard) -> {
+          if (wildcard) {
+            builder.append(character == '%' ? '*' : '.');
+          } else if (character == '\\') {
+            builder.append("\\\\");
+          } else {
+            builder.appendCodePoint(character);
+          }
+        });
+    return builder.toString();
+  }
 
-      if (ch == '\\') {
-        // Check if it's an escaped backslash
-        if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\\') {
-          builder.append("\\\\");
-          i++; // Skip the next backslash since it's part of the escape sequence
-        } else {
-          escapeNext = !escapeNext; // Toggle escape state for next character
-        }
-      } else if (escapeNext) {
-        // If the current character is escaped, add it directly
-        builder.append(ch);
-        escapeNext = false; // Reset escape state
-      } else {
-        // Handle unescaped wildcards
-        switch (ch) {
-          case '%':
-            builder.append("*");
-            break;
-          case '_':
-            builder.append(".");
-            break;
-          default:
-            builder.append(ch);
-            break;
+  public static String jdbcPatternToServer(String pattern) {
+    return jdbcPatternToServer(pattern, true);
+  }
+
+  public static String jdbcPatternToServer(String pattern, boolean widenQuotes) {
+    if (pattern == null
+        || (pattern.indexOf('\\') < 0 && (!widenQuotes || pattern.indexOf('\'') < 0))) {
+      return pattern;
+    }
+    StringBuilder builder = new StringBuilder();
+    scanJdbcPattern(
+        pattern,
+        (character, wildcard) -> {
+          if ((wildcard && character == '%')
+              || (!wildcard
+                  && ("\\.*+?^$|()[]{}".indexOf(character) >= 0
+                      || (widenQuotes && character == '\'')))) {
+            int length = builder.length();
+            if (length == 0
+                || builder.charAt(length - 1) != '%'
+                || (length > 1 && builder.charAt(length - 2) == '\\')) {
+              builder.append('%');
+            }
+          } else {
+            if (!wildcard && (character == '%' || character == '_')) {
+              builder.append('\\');
+            }
+            builder.appendCodePoint(character);
+          }
+        });
+    return builder.toString();
+  }
+
+  public static Pattern compileJdbcPattern(String pattern) {
+    return compileJdbcPattern(pattern, false);
+  }
+
+  public static Pattern compileJdbcPattern(String pattern, boolean filterUnchangedEscapes) {
+    return compileJdbcPattern(pattern, filterUnchangedEscapes, true);
+  }
+
+  public static Pattern compileJdbcPattern(
+      String pattern, boolean filterUnchangedEscapes, boolean widenQuotes) {
+    if (pattern == null
+        || (pattern.indexOf('\\') < 0 && (!widenQuotes || pattern.indexOf('\'') < 0))
+        || (!filterUnchangedEscapes && pattern.equals(jdbcPatternToServer(pattern, widenQuotes)))) {
+      return null;
+    }
+    StringBuilder regex = new StringBuilder();
+    StringBuilder literal = new StringBuilder();
+    scanJdbcPattern(
+        pattern,
+        (character, wildcard) -> {
+          if (wildcard) {
+            if (literal.length() > 0) {
+              regex.append(Pattern.quote(literal.toString()));
+              literal.setLength(0);
+            }
+            int length = regex.length();
+            boolean followsPercent =
+                length > 1 && regex.charAt(length - 2) == '.' && regex.charAt(length - 1) == '*';
+            if (character != '%' || !followsPercent) {
+              regex.append(character == '%' ? ".*" : ".");
+            }
+          } else {
+            literal.appendCodePoint(character);
+          }
+        });
+    if (literal.length() > 0) {
+      regex.append(Pattern.quote(literal.toString()));
+    }
+    return Pattern.compile(
+        regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
+  }
+
+  private static void scanJdbcPattern(String pattern, JdbcPatternConsumer consumer) {
+    for (int index = 0; index < pattern.length(); ) {
+      int character = pattern.codePointAt(index);
+      index += Character.charCount(character);
+      if (character == '\\' && index < pattern.length()) {
+        int next = pattern.codePointAt(index);
+        if (next == '_' || next == '%' || next == '\\') {
+          consumer.accept(next, false);
+          index += Character.charCount(next);
+          continue;
         }
       }
+      consumer.accept(character, character == '%' || character == '_');
     }
-    return builder.toString();
+  }
+
+  @FunctionalInterface
+  private interface JdbcPatternConsumer {
+    void accept(int character, boolean wildcard);
   }
 }

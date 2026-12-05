@@ -6,7 +6,7 @@ import static com.databricks.jdbc.common.util.DatabricksTypeUtil.*;
 
 import com.databricks.jdbc.api.IDatabricksResultSet;
 import com.databricks.jdbc.api.IExecutionStatus;
-import com.databricks.jdbc.api.impl.arrow.ArrowStreamResult;
+import com.databricks.jdbc.api.impl.arrow.ArrowResult;
 import com.databricks.jdbc.api.impl.arrow.ChunkProvider;
 import com.databricks.jdbc.api.impl.arrow.LazyThriftInlineArrowResult;
 import com.databricks.jdbc.api.impl.arrow.StreamingInlineArrowResult;
@@ -56,6 +56,7 @@ import org.apache.http.entity.InputStreamEntity;
 public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksResultSetInternal {
 
   enum ResultSetType {
+    SEA_ARROW_BATCH,
     SEA_ARROW_ENABLED,
     SEA_INLINE,
     THRIFT_ARROW_ENABLED,
@@ -92,10 +93,13 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   // which java.time results are reported; null otherwise.
   private ZoneId timestampZone = null;
   private boolean geoSpatialSupport = false;
-  private boolean boundedSeaApiEnabled = false;
-  // Set when next() exhausts an Arrow stream whose manifest row count cannot be relied on.
+  private boolean usesBoundedResultContract = false;
+  // True when the owning SEA connection targets an all-purpose cluster. Statement IDs recovered via
+  // getStatement(rawId) carry no APC target, so the connection compute is also consulted.
+  private boolean allPurposeClusterConnection = false;
+  // Set when next() exhausts an Arrow result whose manifest row count cannot be relied on.
   // This lets isAfterLast() distinguish being ON the last row from moving PAST it.
-  private boolean arrowStreamExhausted = false;
+  private boolean arrowResultExhausted = false;
   private boolean thriftNativeMetadataResult = false;
 
   // Cached telemetry collector resolved once at construction time to avoid
@@ -139,6 +143,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
               resultData.getExternalLinks() != null,
               session.getConnectionContext());
       switch (resultManifest.getFormat()) {
+        case ARROW_BATCH:
+          this.resultSetType = ResultSetType.SEA_ARROW_BATCH;
+          break;
         case ARROW_STREAM:
           this.resultSetType = ResultSetType.SEA_ARROW_ENABLED;
           break;
@@ -152,7 +159,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     this.complexDatatypeSupport = session.getConnectionContext().isComplexDatatypeSupportEnabled();
     this.geoSpatialSupport = session.getConnectionContext().isGeoSpatialSupportEnabled();
-    this.boundedSeaApiEnabled = session.getConnectionContext().isBoundedSeaApiEnabled();
+    this.usesBoundedResultContract =
+        session.getConnectionContext().isBoundedSeaApiEnabled()
+            || session.getConnectionContext().isAllPurposeCluster();
+    this.allPurposeClusterConnection = session.getConnectionContext().isAllPurposeCluster();
     this.strictGetObjectConversion =
         session.getConnectionContext().isStrictGetObjectConversionEnabled();
     this.statementType = statementType;
@@ -428,9 +438,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     if (!hasNext) {
       stopHeartbeat();
-      if (executionResult instanceof ArrowStreamResult
-          && (boundedSeaApiEnabled || !resultSetMetaData.hasKnownTotalRows())) {
-        arrowStreamExhausted = true;
+      if (executionResult instanceof ArrowResult
+          && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows())) {
+        arrowResultExhausted = true;
       }
     }
     return hasNext;
@@ -623,6 +633,12 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     if (executionResult == null) {
       return false;
     }
+    if (statementId != null
+        && (statementId.isAllPurposeCluster()
+            || (allPurposeClusterConnection && !statementId.isRealtimeSession()))) {
+      LOGGER.debug("Heartbeat is not supported for APC statements");
+      return false;
+    }
     // SEA inline — all data loaded in memory at construction
     if (resultSetType == ResultSetType.SEA_INLINE) {
       return false;
@@ -686,7 +702,35 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   @Override
   public String getString(int columnIndex) throws SQLException {
+    if (resultSetType == ResultSetType.SEA_INLINE) {
+      return getStringForSeaInline(columnIndex);
+    }
+    if (resultSetType == ResultSetType.UNASSIGNED) {
+      checkIfClosed();
+      Object object = getObjectForConversion(columnIndex);
+      if (object == null) {
+        return null;
+      }
+      return resultSetMetaData.getColumnConverter(columnIndex).toString(object);
+    }
     return getConvertedObject(columnIndex, ObjectConverter::toString, () -> null);
+  }
+
+  private String getStringForSeaInline(int columnIndex) throws SQLException {
+    checkIfClosed();
+    Object object = getObjectInternal(columnIndex);
+    if (object == null) {
+      return null;
+    }
+    String metadata = resultSetMetaData.getColumnTypeName(columnIndex);
+    if (isComplexType(metadata) && MetadataParser.mayContainTime(metadata)) {
+      ComplexDataTypeParser parser = new ComplexDataTypeParser();
+      if (parser.hasTime(metadata)) {
+        return parser.formatComplexTypeStringForResult(
+            object.toString(), metadata.substring(0, metadata.indexOf('<')).trim(), metadata);
+      }
+    }
+    return resultSetMetaData.getColumnConverter(columnIndex).toString(object);
   }
 
   @Override
@@ -812,7 +856,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   @Override
   public BigDecimal getBigDecimal(String columnLabel, int scale) throws SQLException {
-    return getBigDecimal(getColumnNameIndex(columnLabel));
+    return getBigDecimal(getColumnNameIndex(columnLabel), scale);
   }
 
   @Override
@@ -989,7 +1033,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   @Override
   public Reader getCharacterStream(int columnIndex) throws SQLException {
     checkIfClosed();
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return null;
     }
@@ -1037,9 +1081,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     // SEA Arrow manifests may omit total_row_count. Use provider exhaustion so isAfterLast()
     // is true only AFTER the last row, not while the cursor is still positioned ON it.
-    if (executionResult instanceof ArrowStreamResult
-        && (boundedSeaApiEnabled || !resultSetMetaData.hasKnownTotalRows())) {
-      return arrowStreamExhausted;
+    if (executionResult instanceof ArrowResult
+        && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows())) {
+      return arrowResultExhausted;
     }
     return executionResult.getCurrentRow() >= resultSetMetaData.getTotalRows();
   }
@@ -1082,8 +1126,8 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       return executionResult.getCurrentRow() >= 0 && !executionResult.hasNext();
     }
     // SEA Arrow manifests may omit total_row_count, so use provider state.
-    if (executionResult instanceof ArrowStreamResult
-        && (boundedSeaApiEnabled || !resultSetMetaData.hasKnownTotalRows())) {
+    if (executionResult instanceof ArrowResult
+        && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows())) {
       return executionResult.getCurrentRow() >= 0 && !executionResult.hasNext();
     }
     return executionResult.getCurrentRow() == resultSetMetaData.getTotalRows() - 1;
@@ -1611,8 +1655,10 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
    * <p>On a DATE, TIMESTAMP or string column, a {@code java.time} mapping (e.g. {@code
    * Map.of("DATE", LocalDate.class)}) returns the value as {@link #getObject(int, Class)} does, and
    * an unsupported one throws {@code UNSUPPORTED_OPERATION}, the same as the type maps of nested
-   * arrays and structs. For other mappings and columns, a failed conversion returns null and adds a
-   * warning.
+   * arrays and structs. On a TIME column, keys match as for nested values (case-insensitively, and
+   * {@code TIME} for any TIME type): a {@link LocalTime} mapping returns the exact value, and any
+   * other {@code java.time} class returns {@code java.sql.Time}, as {@link #getObject(int)} does.
+   * For other mappings and columns, a failed conversion returns null and adds a warning.
    */
   @Override
   public Object getObject(int columnIndex, Map<String, Class<?>> map) throws SQLException {
@@ -1621,12 +1667,16 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     if (javaTimeType != null) {
       return getJavaTimeObject(columnIndex, javaTimeType);
     }
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return null;
     }
     int columnSqlType = resultSetMetaData.getColumnType(columnIndex);
     String columnTypeText = resultSetMetaData.getColumnTypeName(columnIndex);
+    if (columnSqlType == Types.TIME
+        && JavaTimeConverter.mapsTimeToOtherJavaTimeType(map, columnTypeText)) {
+      return ConverterHelper.convertSqlTypeToJavaType(columnSqlType, obj);
+    }
     Class<?> returnObjectType = map.get(columnTypeText);
     if (returnObjectType != null) {
       try {
@@ -1879,7 +1929,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       useCal.set(Calendar.HOUR_OF_DAY, lt.getHour());
       useCal.set(Calendar.MINUTE, lt.getMinute());
       useCal.set(Calendar.SECOND, lt.getSecond());
-      useCal.set(Calendar.MILLISECOND, (int) time.getTime() % 1_000);
+      useCal.set(Calendar.MILLISECOND, (int) Math.floorMod(time.getTime(), 1_000L));
 
       return new Time(useCal.getTimeInMillis());
     }
@@ -2358,10 +2408,21 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   private <T> T getObjectWithoutTypeCheck(int columnIndex, Class<T> type) throws SQLException {
     checkIfClosed();
-    if (JavaTimeConverter.isJavaTimeType(type)) {
+    if (type == LocalTime.class) {
+      checkColumnIndex(columnIndex);
+      if (columnIndex > resultSetMetaData.getColumnCount()) {
+        throw new DatabricksSQLException(
+            "Column index out of bounds: " + (columnIndex - 1),
+            DatabricksDriverErrorCode.INVALID_STATE,
+            silenceNonTerminalExceptions);
+      }
+    }
+    if (JavaTimeConverter.isJavaTimeType(type)
+        || (type == LocalTime.class
+            && resultSetMetaData.getColumnType(columnIndex) == Types.TIME)) {
       return type.cast(getJavaTimeObject(columnIndex, type));
     }
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return null;
     }
@@ -2375,6 +2436,12 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
           ConverterHelper.convertSqlTypeToSpecificJavaType(
               type, columnSqlType, resultSetMetaData.getColumnTypeName(columnIndex), obj);
     } catch (Exception e) {
+      if (columnSqlType == Types.TIME
+          && e instanceof DatabricksSQLException
+          && ((DatabricksSQLException) e).getErrorCode()
+              == DatabricksDriverErrorCode.RESULT_SET_ERROR.getCode()) {
+        throw (DatabricksSQLException) e;
+      }
       String errorMessage =
           String.format(
               "Exception occurred while converting object into corresponding return object type using getObject(int columnIndex, Class<T> type). ErrorMessage: %s",
@@ -2408,7 +2475,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   @Override
   public String getStatementId() {
-    return statementId.toString();
+    return statementId.toPublicString();
   }
 
   @Override
@@ -2492,8 +2559,8 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
     boolean hasAffectedRowsColumn =
         this.resultSetMetaData.getColumnNameIndex(AFFECTED_ROWS_COUNT) > -1;
-    if (executionResult instanceof ArrowStreamResult
-        && (boundedSeaApiEnabled || !resultSetMetaData.hasKnownTotalRows())) {
+    if (executionResult instanceof ArrowResult
+        && (usesBoundedResultContract || !resultSetMetaData.hasKnownTotalRows())) {
       return hasAffectedRowsColumn;
     }
     return hasAffectedRowsColumn && this.resultSetMetaData.getTotalRows() == 1;
@@ -2531,10 +2598,11 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   }
 
   /**
-   * Returns the value of a DATE or TIMESTAMP column as a {@code java.time} type. The value is built
-   * from the source value instead of from {@code java.sql.Date}/{@code java.sql.Timestamp}, so BC
-   * and pre-1582 values are exact for Arrow results. Unsupported combinations, such as an {@link
-   * Instant} from a TIMESTAMP_NTZ column, throw an {@code UNSUPPORTED_OPERATION} error.
+   * Returns the value of a DATE or TIMESTAMP column as a {@code java.time} type, or of a TIME
+   * column as a {@link LocalTime}. The value is built from the source value instead of from {@code
+   * java.sql.Date}/{@code java.sql.Timestamp}, so BC and pre-1582 values are exact for Arrow
+   * results. Unsupported combinations, such as an {@link Instant} from a TIMESTAMP_NTZ column,
+   * throw an {@code UNSUPPORTED_OPERATION} error.
    */
   private Object getJavaTimeObject(int columnIndex, Class<?> type) throws SQLException {
     Object object = getTemporalObjectInternal(columnIndex);
@@ -2557,10 +2625,11 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   /**
    * Returns the {@code java.time} class that {@code map} assigns to the column's type name, matched
-   * case-insensitively as for nested values, for DATE, TIMESTAMP and string columns. A
-   * TIMESTAMP_NTZ column reported as TIMESTAMP ({@code EnableTimestampNtzTypeName=0}) also matches
-   * the key {@code TIMESTAMP_NTZ}. Returns null otherwise, including for an invalid column index
-   * (which the caller reports), so other columns keep the overload's null-with-warning behavior.
+   * case-insensitively as for nested values, for DATE, TIME (LocalTime only), TIMESTAMP and string
+   * columns. A TIMESTAMP_NTZ column reported as TIMESTAMP ({@code EnableTimestampNtzTypeName=0})
+   * also matches the key {@code TIMESTAMP_NTZ}. Returns null otherwise, including for an invalid
+   * column index (which the caller reports), so other columns keep the overload's null-with-warning
+   * behavior.
    */
   private Class<?> getMappedJavaTimeType(int columnIndex, Map<String, Class<?>> map)
       throws SQLException {
@@ -2610,6 +2679,16 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
   }
 
+  private Object getObjectForConversion(int columnIndex) throws SQLException {
+    Object value = getObjectInternal(columnIndex);
+    if (value != null
+        && resultSetType == ResultSetType.UNASSIGNED
+        && resultSetMetaData.getColumnType(columnIndex) == Types.TIME) {
+      return getTemporalObjectInternal(columnIndex);
+    }
+    return value;
+  }
+
   @FunctionalInterface
   private interface ConverterFunction<T> {
     T apply(ObjectConverter converter, Object obj) throws SQLException;
@@ -2634,7 +2713,7 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       boolean exactTemporal)
       throws SQLException {
     checkIfClosed();
-    Object obj = getObjectInternal(columnIndex);
+    Object obj = getObjectForConversion(columnIndex);
     if (obj == null) {
       return defaultValue.get();
     }
@@ -2693,8 +2772,8 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
 
   @VisibleForTesting
   public Optional<ChunkProvider> getChunkProvider() {
-    if (executionResult instanceof ArrowStreamResult) {
-      return Optional.ofNullable(((ArrowStreamResult) executionResult).getChunkProvider());
+    if (executionResult instanceof ArrowResult) {
+      return Optional.ofNullable(((ArrowResult) executionResult).getChunkProvider());
     }
     return Optional.empty();
   }

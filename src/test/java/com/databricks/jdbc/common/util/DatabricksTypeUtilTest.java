@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.databricks.jdbc.api.impl.DatabricksArray;
+import com.databricks.jdbc.api.impl.DatabricksMap;
+import com.databricks.jdbc.api.impl.DatabricksStruct;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.model.client.thrift.generated.TTypeId;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
@@ -12,18 +15,129 @@ import java.sql.Date;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.GregorianCalendar;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.stream.Stream;
 import org.apache.arrow.vector.types.DateUnit;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DatabricksTypeUtilTest {
+  @Test
+  void testOffsetDateTimeTemporalRecognition() {
+    OffsetDateTime value = OffsetDateTime.parse("2026-01-02T03:04:05.123456+05:45");
+    assertTrue(DatabricksTypeUtil.isTimestamp(value));
+    assertTrue(DatabricksTypeUtil.isTemporalType(value));
+    assertEquals("\"" + value + "\"", JsonUtil.formatComplexValue(value));
+  }
+
+  @Test
+  void testOffsetDateTimeLeavesInPublicComplexValueViews() throws SQLException {
+    OffsetDateTime value = OffsetDateTime.parse("2024-01-01T01:00:00+05:00");
+    DatabricksArray array =
+        new DatabricksArray(Collections.singletonList(new Timestamp(0)), "ARRAY<TIMESTAMP>");
+    ((Object[]) array.getArray())[0] = value;
+    DatabricksStruct struct =
+        new DatabricksStruct(Map.of("value", new Timestamp(0)), "STRUCT<value:TIMESTAMP>");
+    struct.getAttributes()[0] = value;
+    DatabricksMap<String, Object> map =
+        new DatabricksMap<>(Map.of("value", new Timestamp(0)), "MAP<STRING,TIMESTAMP>");
+    map.put("value", value);
+    assertEquals("[\"" + value + "\"]", array.toString());
+    assertEquals("{\"value\":\"" + value + "\"}", struct.toString());
+    assertEquals("{\"value\":\"" + value + "\"}", map.toString());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "-100,-0100",
+    "-1,-0001",
+    "0,0000",
+    "1,0001",
+    "2,0002",
+    "9998,9998",
+    "9999,9999",
+    "10000,10000"
+  })
+  void testLegacyParameterYearBoundaries(int year, String expectedYear) {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      for (int offset :
+          new int[] {Integer.MIN_VALUE / 60000 * 60000, 0, Integer.MAX_VALUE / 60000 * 60000}) {
+        TimeZone.setDefault(new java.util.SimpleTimeZone(offset, "test-offset"));
+        Calendar calendar = new GregorianCalendar();
+        calendar.clear();
+        calendar.set(Calendar.ERA, year <= 0 ? GregorianCalendar.BC : GregorianCalendar.AD);
+        calendar.set(Calendar.YEAR, year <= 0 ? 1 - year : year);
+        calendar.set(Calendar.MONTH, Calendar.JANUARY);
+        calendar.set(Calendar.DAY_OF_MONTH, 2);
+        Timestamp timestamp = new Timestamp(calendar.getTimeInMillis());
+        assertEquals(
+            expectedYear + "-01-02 00:00:00.0",
+            DatabricksTypeUtil.getParameterValueString(ColumnInfoTypeName.TIMESTAMP, timestamp));
+        assertEquals(
+            expectedYear + "-01-02 00:00:00.0",
+            DatabricksTypeUtil.getParameterValueString(ColumnInfoTypeName.STRING, timestamp));
+        if (year == 10000) {
+          assertEquals("10000-01-02 00:00:00.0", timestamp.toString());
+        }
+        assertEquals(
+            expectedYear + "-01-02",
+            DatabricksTypeUtil.getParameterValueString(
+                ColumnInfoTypeName.DATE, new Date(timestamp.getTime())));
+      }
+    } finally {
+      TimeZone.setDefault(original);
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("legacyTemporalSubclasses")
+  void testLegacyTemporalSubclassKeepsCustomText(Object value, String expected) {
+    for (ColumnInfoTypeName type : ColumnInfoTypeName.values()) {
+      assertEquals(expected, DatabricksTypeUtil.getParameterValueString(type, value));
+    }
+  }
+
+  static Stream<Arguments> legacyTemporalSubclasses() {
+    Calendar calendar = new GregorianCalendar();
+    calendar.clear();
+    calendar.set(Calendar.ERA, GregorianCalendar.BC);
+    calendar.set(101, Calendar.JANUARY, 2, 3, 4, 5);
+    long millis = calendar.getTimeInMillis();
+    return Stream.of(
+        Arguments.of(
+            new Timestamp(millis) {
+              @Override
+              public String toString() {
+                return "custom timestamp";
+              }
+            },
+            "custom timestamp"),
+        Arguments.of(
+            new Date(millis) {
+              @Override
+              public String toString() {
+                return "custom date";
+              }
+            },
+            "custom date"));
+  }
+
   static Stream<Object[]> dataProvider() {
     return Stream.of(
         new Object[] {TTypeId.BOOLEAN_TYPE, ArrowType.Bool.INSTANCE},
@@ -225,7 +339,9 @@ class DatabricksTypeUtilTest {
             Map.entry(Types.STRUCT, DatabricksTypeUtil.STRUCT),
             Map.entry(Types.SMALLINT, DatabricksTypeUtil.SMALLINT),
             Map.entry(Types.TINYINT, DatabricksTypeUtil.TINYINT),
-            Map.entry(Types.BIT, DatabricksTypeUtil.BOOLEAN));
+            Map.entry(Types.BIT, DatabricksTypeUtil.BOOLEAN),
+            // TIME parameters are not supported, so TIME has no Databricks parameter type.
+            Map.entry(Types.TIME, DatabricksTypeUtil.NULL));
 
     expectedMappings.forEach(
         (sqlType, expectedType) ->
@@ -442,6 +558,29 @@ class DatabricksTypeUtilTest {
   }
 
   @Test
+  void testNormalizeDecimalLongTrailingZeros() {
+    String zeros = String.join("", Collections.nCopies(100000, "0"));
+    BigDecimal fractional =
+        new BigDecimal("1." + zeros) {
+          @Override
+          public BigDecimal stripTrailingZeros() {
+            throw new AssertionError("Do not strip an unbounded coefficient");
+          }
+        };
+    assertEquals(
+        BigDecimal.ONE.setScale(37),
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(2), () -> DatabricksTypeUtil.normalizeDecimal(fractional, true)));
+    BigDecimal integral = new BigDecimal("1" + zeros);
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2),
+        () ->
+            assertThrows(
+                ArithmeticException.class,
+                () -> DatabricksTypeUtil.normalizeDecimal(integral, true)));
+  }
+
+  @Test
   public void testRecoverStringType() {
     // Plain and collated string, any case -> STRING
     assertEquals(ColumnInfoTypeName.STRING, DatabricksTypeUtil.recoverStringType("STRING"));
@@ -460,5 +599,23 @@ class DatabricksTypeUtilTest {
     // Non-string / null
     assertNull(DatabricksTypeUtil.recoverStringType("INT"));
     assertNull(DatabricksTypeUtil.recoverStringType(null));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"TIME(6", "TIME()", "TIME(x)", "TIME(-1)", "TIME(99)"})
+  void malformedTimePrecisionUsesDefaultScale(String type) {
+    assertArrayEquals(new int[] {15, 6}, DatabricksTypeUtil.getTimePrecisionAndScale(type), type);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "SECOND,32,TIME(0)",
+    "MILLISECOND,32,TIME(3)",
+    "MICROSECOND,64,TIME(6)",
+    "NANOSECOND,64,TIME(9)"
+  })
+  void arrowTimeTypeTextUsesTheUnitScale(TimeUnit unit, int bitWidth, String expected) {
+    Field field = new Field("clock", FieldType.nullable(new ArrowType.Time(unit, bitWidth)), null);
+    assertEquals(expected, DatabricksTypeUtil.getArrowTypeText(field));
   }
 }

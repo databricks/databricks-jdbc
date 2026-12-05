@@ -10,12 +10,20 @@ import com.databricks.jdbc.common.CompressionCodec;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksSQLException;
+import com.databricks.jdbc.model.core.ArrowBatch;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
+import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
+import com.databricks.jdbc.model.core.ResultSchema;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.channels.Channels;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,7 +32,16 @@ import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.VectorUnloader;
 import org.apache.arrow.vector.ipc.ArrowStreamWriter;
+import org.apache.arrow.vector.ipc.WriteChannel;
+import org.apache.arrow.vector.ipc.message.ArrowRecordBatch;
+import org.apache.arrow.vector.ipc.message.MessageSerializer;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
+import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.arrow.vector.util.SchemaUtility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -34,7 +51,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
-class SeaInlineArrowChunkProviderTest {
+class PagedArrowChunkProviderTest {
 
   private static final StatementId STATEMENT_ID = new StatementId("test-statement-id");
   private static final int DEFAULT_MAX_BATCHES = 4;
@@ -44,7 +61,7 @@ class SeaInlineArrowChunkProviderTest {
   @Mock private IDatabricksConnectionContext mockConnectionContext;
   @Mock private IDatabricksClient mockSdkClient;
 
-  private SeaInlineArrowChunkProvider provider;
+  private PagedArrowChunkProvider provider;
 
   @AfterEach
   void tearDown() {
@@ -130,10 +147,10 @@ class SeaInlineArrowChunkProviderTest {
     return manifest;
   }
 
-  private SeaInlineArrowChunkProvider createProvider(ResultData initialData, CompressionCodec codec)
+  private PagedArrowChunkProvider createProvider(ResultData initialData, CompressionCodec codec)
       throws DatabricksSQLException {
     setupSessionMocks();
-    return new SeaInlineArrowChunkProvider(
+    return new PagedArrowChunkProvider(
         initialData, createManifest(codec), STATEMENT_ID, mockSession);
   }
 
@@ -250,7 +267,7 @@ class SeaInlineArrowChunkProviderTest {
       when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(2L), eq(4L))).thenReturn(chunk2);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       ColumnInfo colInfo = new ColumnInfo();
@@ -290,7 +307,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenReturn(chunk1Result);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.LZ4_FRAME), STATEMENT_ID, mockSession);
 
       ColumnInfo colInfo = new ColumnInfo();
@@ -331,7 +348,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenReturn(chunk2Result);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       // Consume all chunks, let prefetch accumulate
@@ -360,7 +377,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenReturn(chunk2Result);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       while (provider.hasNextChunk()) {
@@ -372,6 +389,125 @@ class SeaInlineArrowChunkProviderTest {
       verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 1L, 3L);
       verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 2L, 5L);
       verifyNoMoreInteractions(mockSdkClient);
+    }
+
+    @Test
+    @DisplayName("Should page ARROW_BATCH results through offsets and an empty final page")
+    void testArrowBatchMultiPagePaging() throws Exception {
+      ResultManifest manifest = arrowBatchManifest();
+      ResultData initial =
+          arrowBatchPage(Arrays.asList(arrowBatch(1, 2), arrowBatch(3)), 3L, 0L, 1L);
+      ResultData page1 = arrowBatchPage(Collections.singletonList(arrowBatch(4, 5)), 2L, 3L, 2L);
+      ResultData emptyFinalPage = arrowBatchPage(Collections.emptyList(), 0L, 5L, null);
+
+      setupSessionMocks();
+      when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(1L), eq(3L))).thenReturn(page1);
+      when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(2L), eq(5L)))
+          .thenReturn(emptyFinalPage);
+
+      provider =
+          new PagedArrowChunkProvider(
+              initial, STATEMENT_ID, mockSession, new ArrowBatchPageDecoder(manifest));
+
+      ColumnInfo colInfo = new ColumnInfo();
+      List<Integer> values = new ArrayList<>();
+      int pages = 0;
+      while (provider.next()) {
+        pages++;
+        ArrowResultChunkIterator it = provider.getChunk().getChunkIterator();
+        while (it.nextRow()) {
+          values.add(
+              (Integer) it.getColumnObjectAtCurrentRow(0, ColumnInfoTypeName.INT, "INT", colInfo));
+        }
+      }
+
+      assertEquals(Arrays.asList(1, 2, 3, 4, 5), values);
+      assertEquals(3, pages);
+      assertFalse(provider.hasNextChunk());
+      assertFalse(provider.next());
+      assertEquals(5L, provider.getRowCount());
+      verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 1L, 3L);
+      verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 2L, 5L);
+      verifyNoMoreInteractions(mockSdkClient);
+    }
+
+    @Test
+    @DisplayName(
+        "Should treat an ARROW_BATCH continuation page without arrow_batches or row_count as empty")
+    void testArrowBatchContinuationPageWithoutBatchesOrRowCount() throws Exception {
+      ResultManifest manifest = arrowBatchManifest();
+      ResultData initial = arrowBatchPage(Collections.singletonList(arrowBatch(1, 2)), 2L, 0L, 1L);
+      ResultData omittedFieldsPage = arrowBatchPage(null, null, 2L, 2L);
+      ResultData page2 = arrowBatchPage(Collections.singletonList(arrowBatch(3)), 1L, 2L, null);
+
+      setupSessionMocks();
+      when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(1L), eq(2L)))
+          .thenReturn(omittedFieldsPage);
+      when(mockSdkClient.getResultChunksData(eq(STATEMENT_ID), eq(2L), eq(2L))).thenReturn(page2);
+
+      provider =
+          new PagedArrowChunkProvider(
+              initial, STATEMENT_ID, mockSession, new ArrowBatchPageDecoder(manifest));
+
+      ColumnInfo colInfo = new ColumnInfo();
+      List<Integer> values = new ArrayList<>();
+      while (provider.next()) {
+        ArrowResultChunkIterator it = provider.getChunk().getChunkIterator();
+        while (it.nextRow()) {
+          values.add(
+              (Integer) it.getColumnObjectAtCurrentRow(0, ColumnInfoTypeName.INT, "INT", colInfo));
+        }
+      }
+
+      assertEquals(Arrays.asList(1, 2, 3), values);
+      assertFalse(provider.hasNextChunk());
+      assertEquals(3L, provider.getRowCount());
+      verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 1L, 2L);
+      verify(mockSdkClient).getResultChunksData(STATEMENT_ID, 2L, 2L);
+      verifyNoMoreInteractions(mockSdkClient);
+    }
+  }
+
+  private static ResultManifest arrowBatchManifest() throws IOException {
+    ColumnInfo column =
+        new ColumnInfo()
+            .setName("value")
+            .setPosition(0L)
+            .setTypeName(ColumnInfoTypeName.INT)
+            .setTypeText("INT");
+    Field field = new Field("value", new FieldType(true, new ArrowType.Int(32, true), null), null);
+    return new ResultManifest()
+        .setFormat(Format.ARROW_BATCH)
+        .setSchema(
+            new ResultSchema().setColumnCount(1L).setColumns(Collections.singletonList(column)))
+        .setArrowSchema(SchemaUtility.serialize(new Schema(Collections.singletonList(field))));
+  }
+
+  private static ResultData arrowBatchPage(
+      List<ArrowBatch> batches, Long rowCount, Long rowOffset, Long nextChunkIndex) {
+    return new ResultData()
+        .setArrowBatches(batches)
+        .setRowCount(rowCount)
+        .setRowOffset(rowOffset)
+        .setNextChunkIndex(nextChunkIndex);
+  }
+
+  private static ArrowBatch arrowBatch(int... values) throws IOException {
+    try (BufferAllocator allocator = new RootAllocator();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        IntVector vector = new IntVector("value", allocator)) {
+      vector.allocateNew(values.length);
+      for (int i = 0; i < values.length; i++) {
+        vector.set(i, values[i]);
+      }
+      vector.setValueCount(values.length);
+      try (VectorSchemaRoot root = VectorSchemaRoot.of(vector)) {
+        root.setRowCount(values.length);
+        try (ArrowRecordBatch recordBatch = new VectorUnloader(root).getRecordBatch()) {
+          MessageSerializer.serialize(new WriteChannel(Channels.newChannel(output)), recordBatch);
+        }
+      }
+      return new ArrowBatch().setBatch(output.toByteArray()).setRowCount((long) values.length);
     }
   }
 
@@ -430,7 +566,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenReturn(chunk1Result);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.LZ4_FRAME), STATEMENT_ID, mockSession);
 
       long totalRows = 0;
@@ -464,7 +600,7 @@ class SeaInlineArrowChunkProviderTest {
       assertThrows(
           DatabricksSQLException.class,
           () ->
-              new SeaInlineArrowChunkProvider(
+              new PagedArrowChunkProvider(
                   initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession));
     }
 
@@ -477,7 +613,7 @@ class SeaInlineArrowChunkProviderTest {
       assertThrows(
           DatabricksSQLException.class,
           () ->
-              new SeaInlineArrowChunkProvider(
+              new PagedArrowChunkProvider(
                   initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession));
     }
 
@@ -493,7 +629,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenThrow(serverError);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       // First chunk should be fine
@@ -515,7 +651,7 @@ class SeaInlineArrowChunkProviderTest {
       assertThrows(
           Exception.class,
           () ->
-              new SeaInlineArrowChunkProvider(
+              new PagedArrowChunkProvider(
                   initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession));
     }
 
@@ -529,7 +665,7 @@ class SeaInlineArrowChunkProviderTest {
       assertThrows(
           Exception.class,
           () ->
-              new SeaInlineArrowChunkProvider(
+              new PagedArrowChunkProvider(
                   initial, createManifest(CompressionCodec.LZ4_FRAME), STATEMENT_ID, mockSession));
     }
 
@@ -546,7 +682,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenReturn(badChunk);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       assertTrue(provider.next());
@@ -610,7 +746,7 @@ class SeaInlineArrowChunkProviderTest {
       setupSessionMocks();
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       // Close should interrupt the prefetch thread and return promptly
@@ -662,7 +798,7 @@ class SeaInlineArrowChunkProviderTest {
       }
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       // Wait a bit for prefetch to run
@@ -699,7 +835,7 @@ class SeaInlineArrowChunkProviderTest {
 
       // Should not throw — minimum is enforced to 2
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       assertTrue(provider.next());
@@ -764,7 +900,7 @@ class SeaInlineArrowChunkProviderTest {
           .thenReturn(chunk3Result);
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       int expectedChunkCount = 3;
@@ -807,7 +943,7 @@ class SeaInlineArrowChunkProviderTest {
       }
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       ColumnInfo colInfo = new ColumnInfo();
@@ -892,7 +1028,7 @@ class SeaInlineArrowChunkProviderTest {
               });
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       // Chunk 1 should be prefetched before we call next()
@@ -927,7 +1063,7 @@ class SeaInlineArrowChunkProviderTest {
               });
 
       provider =
-          new SeaInlineArrowChunkProvider(
+          new PagedArrowChunkProvider(
               initial, createManifest(CompressionCodec.NONE), STATEMENT_ID, mockSession);
 
       // Consume first chunk immediately

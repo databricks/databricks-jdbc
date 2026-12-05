@@ -1,9 +1,13 @@
 package com.databricks.jdbc.api.impl.converters;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mockStatic;
 
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
+import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Timestamp;
@@ -11,14 +15,19 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 
 public class JavaTimeConverterTest {
 
@@ -419,6 +428,53 @@ public class JavaTimeConverterTest {
     assertFalse(unparseable.getMessage().contains("secret-value"), unparseable.getMessage());
   }
 
+  private static Stream<Arguments> unsupportedColumnMessages() {
+    return Stream.of(
+        Arguments.of(
+            Types.BIGINT,
+            "BIGINT",
+            1L,
+            Instant.class,
+            "Cannot convert a BIGINT column to java.time.Instant; only DATE, TIME (LocalTime only),"
+                + " TIMESTAMP and string columns are supported"),
+        Arguments.of(
+            Types.TIME,
+            "TIME(6)",
+            "01:02:03.123456",
+            LocalDateTime.class,
+            "Cannot convert a TIME column to java.time.LocalDateTime; the only java.time type a"
+                + " TIME column converts to is java.time.LocalTime"),
+        Arguments.of(
+            Types.TIME,
+            "TIME(6)",
+            LocalTime.of(1, 2, 3),
+            Instant.class,
+            "Cannot convert a TIME column to java.time.Instant; the only java.time type a TIME"
+                + " column converts to is java.time.LocalTime"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("unsupportedColumnMessages")
+  public void testConvert_UnsupportedColumnTypeNamesSupportedTypes(
+      int columnSqlType, String columnTypeName, Object value, Class<?> type, String message) {
+    List<String> emittedNames = new ArrayList<>();
+    try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class)) {
+      telemetry
+          .when(() -> TelemetryHelper.exportFailureLog(any(), anyString(), anyString(), any()))
+          .thenAnswer(
+              invocation -> {
+                emittedNames.add(invocation.getArgument(1, String.class));
+                return null;
+              });
+      DatabricksSQLException exception =
+          assertUnsupported(
+              () -> JavaTimeConverter.convert(type, columnSqlType, columnTypeName, value));
+      assertEquals(message, exception.getMessage());
+      assertEquals(List.of("UNSUPPORTED_OPERATION"), emittedNames);
+      assertEquals(1005, DatabricksDriverErrorCode.valueOf(emittedNames.get(0)).getCode());
+    }
+  }
+
   @Test
   public void testGetJavaTimeMapping() {
     java.util.Map<String, Class<?>> typeMap =
@@ -439,6 +495,30 @@ public class JavaTimeConverterTest {
     assertEquals(LocalDate.class, JavaTimeConverter.findJavaTimeMapping(typeMap, "Date"));
     assertNull(JavaTimeConverter.findJavaTimeMapping(typeMap, "TIMESTAMP_NTZ"));
     assertNull(JavaTimeConverter.findJavaTimeMapping(typeMap, null));
+  }
+
+  @Test
+  public void testMapsTimeToOtherJavaTimeType() {
+    java.util.Map<String, Class<?>> typeMap = new java.util.HashMap<>();
+    typeMap.put(" time ", OffsetTime.class);
+    typeMap.put("TIMESTAMP", OffsetTime.class);
+    typeMap.put(null, LocalDate.class);
+    typeMap.put("DATE", null);
+    assertTrue(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, "TIME"));
+    assertTrue(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, "TIME(6)"));
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, "TIMESTAMP"));
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(typeMap, null));
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(null, "TIME"));
+    for (Class<?> type : new Class<?>[] {LocalTime.class, String.class, int.class}) {
+      assertFalse(
+          JavaTimeConverter.mapsTimeToOtherJavaTimeType(
+              java.util.Collections.singletonMap("TIME", type), "TIME"),
+          type.getName());
+    }
+    // A matching TIME key mapped to null is skipped before its class is read.
+    java.util.Map<String, Class<?>> nullClass = java.util.Collections.singletonMap("TIME", null);
+    assertFalse(JavaTimeConverter.mapsTimeToOtherJavaTimeType(nullClass, "TIME"));
+    assertNull(JavaTimeConverter.findJavaTimeMapping(nullClass, "TIME"));
   }
 
   @Test

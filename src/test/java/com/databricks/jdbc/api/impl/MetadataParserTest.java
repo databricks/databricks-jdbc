@@ -7,9 +7,18 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Unit tests for the MetadataParser utility class. */
 public class MetadataParserTest {
+
+  @ParameterizedTest
+  @ValueSource(strings = {"STRUCT<>", "STRUCT< >", "STRUCT<\t\r\n >"})
+  void testParseStructMetadata_ZeroFields(String metadata) {
+    assertTrue(MetadataParser.parseStructMetadata(metadata).isEmpty());
+  }
 
   /** Test parsing of simple STRUCT metadata with primitive field types. */
   @Test
@@ -442,5 +451,48 @@ public class MetadataParserTest {
         expected,
         actual,
         "Parsed struct metadata with various parenthesized types should handle all type parameters correctly.");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "TIME|true",
+        "time(6)|true",
+        "ARRAY<TIME>|true",
+        "ARRAY<TIME(3)>|true",
+        "STRUCT<time:TIME(3)>|true",
+        "STRUCT<t:TIMESTAMP_NTZ,clock:TIME(6)>|true",
+        "STRUCT<`time`:TIME(6)>|true",
+        "MAP<TIME(0),STRUCT<`x``y`:ARRAY<TIME(6)>>>|true",
+        "INT|false",
+        "timestamp|false",
+        "TIMESTAMPTIME|false",
+        "MAP<STRING,TIMESTAMP>|false",
+        "ARRAY<STRUCT<ts:TIMESTAMP_NTZ>>|false",
+        "ARRAY<STRUCT<uptime:DOUBLE,timezone:STRING>>|false",
+        "STRUCT<id:INT,event_time:STRING,runtime:BIGINT,tags:ARRAY<STRING>>|false",
+        "STRUCT<time:INT,`TIME(6)`:STRING,`a``time`:TIMESTAMP_NTZ>|false",
+        "STRUCT<`TIME`:ARRAY<TIMESTAMP>,time : INT>|false"
+      })
+  void mayContainTimeMatchesTimeTypesOnly(String metadata, boolean expected) {
+    assertEquals(expected, MetadataParser.mayContainTime(metadata), metadata);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "ARRAY<INT>",
+        "MAP<STRING,INT>",
+        "STRUCT<`a time, b`:INT,tags:ARRAY<STRING>>",
+        "STRUCT<>",
+        "MAP<>",
+        "ARRAY<",
+        "STRUCT<broken"
+      })
+  void timeTypeWithoutTimeKeepsMetadata(String metadata) {
+    MetadataParser.TimeType parsed = new MetadataParser.TimeType(metadata, null);
+    assertFalse(parsed.containsTime, metadata);
+    assertSame(metadata, parsed.formattedMetadata, metadata);
   }
 }

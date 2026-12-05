@@ -1,6 +1,6 @@
 package com.databricks.jdbc.api.impl;
 
-import com.databricks.jdbc.api.impl.arrow.ArrowStreamResult;
+import com.databricks.jdbc.api.impl.arrow.ArrowResult;
 import com.databricks.jdbc.api.impl.arrow.LazyThriftInlineArrowResult;
 import com.databricks.jdbc.api.impl.arrow.StreamingInlineArrowResult;
 import com.databricks.jdbc.api.impl.thrift.StreamingColumnarResult;
@@ -16,8 +16,10 @@ import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsResp;
 import com.databricks.jdbc.model.client.thrift.generated.TRowSet;
 import com.databricks.jdbc.model.client.thrift.generated.TSparkRowSetType;
+import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
+import com.databricks.jdbc.model.core.ResultSchema;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
 import java.sql.SQLException;
@@ -54,13 +56,30 @@ class ExecutionResultFactory {
       throw new DatabricksParsingException(
           "Empty response format", DatabricksDriverErrorCode.INVALID_STATE);
     }
+    if (manifest.getFormat() == Format.ARROW_BATCH) {
+      ResultSchema schema = manifest.getSchema();
+      // Proto3 JSON omits a zero column_count, so a zero-column result may arrive as "schema: {}".
+      if (schema != null
+          && schema.getColumnCount() == null
+          && (schema.getColumns() == null || schema.getColumns().isEmpty())) {
+        schema.setColumnCount(0L);
+      }
+      if (schema == null
+          || schema.getColumnCount() == null
+          || (schema.getColumnCount() > 0 && schema.getColumns() == null)) {
+        throw new DatabricksParsingException(
+            "ARROW_BATCH response is missing its schema",
+            DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR);
+      }
+    }
     TelemetryHelper.setResultFormat(
-        session.getConnectionContext(), statementId, manifest.getFormat());
+        session.getConnectionContext(), statementId, getTelemetryFormat(manifest, data));
     LOGGER.info("Processing result of format {} from SQL Execution API", manifest.getFormat());
-    // We use JSON_ARRAY for metadata and update commands, and ARROW_STREAM for query results
+    // JSON_ARRAY serves metadata and updates; Arrow formats serve query results.
     switch (manifest.getFormat()) {
+      case ARROW_BATCH:
       case ARROW_STREAM:
-        return new ArrowStreamResult(manifest, data, statementId, session);
+        return new ArrowResult(manifest, data, statementId, session);
       case JSON_ARRAY:
         // This is used for metadata and update commands
         return new InlineJsonResult(manifest, data, statementId, session);
@@ -69,6 +88,20 @@ class ExecutionResultFactory {
         LOGGER.error(errorMessage);
         throw new DatabricksParsingException(errorMessage, DatabricksDriverErrorCode.INVALID_STATE);
     }
+  }
+
+  /**
+   * ARROW_BATCH responses may carry external links instead of inline batches (e.g. APC with
+   * INLINE_OR_EXTERNAL_LINKS); report those as external-link results in telemetry.
+   */
+  static Format getTelemetryFormat(ResultManifest manifest, ResultData data) {
+    if (manifest.getFormat() == Format.ARROW_BATCH
+        && data != null
+        && data.getExternalLinks() != null
+        && !data.getExternalLinks().isEmpty()) {
+      return Format.ARROW_STREAM;
+    }
+    return manifest.getFormat();
   }
 
   static IExecutionResult getResultSet(
@@ -109,7 +142,7 @@ class ExecutionResultFactory {
           LOGGER.info("URL_BASED_SET result has no result links but inline Arrow batches");
           return createInlineArrowResult(resultsResp, parentStatement, session);
         }
-        return new ArrowStreamResult(resultsResp, parentStatement, session);
+        return new ArrowResult(resultsResp, parentStatement, session);
       case ROW_BASED_SET:
         throw new DatabricksSQLFeatureNotSupportedException(
             "Invalid state - row based set cannot be received");

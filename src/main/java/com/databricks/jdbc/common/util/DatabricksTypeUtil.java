@@ -1,5 +1,8 @@
 package com.databricks.jdbc.common.util;
 
+import static com.databricks.jdbc.common.DatabricksJdbcConstants.ARROW_METADATA_KEY;
+
+import com.databricks.jdbc.api.impl.converters.TimeConverter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.common.Nullable;
 import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
@@ -11,16 +14,35 @@ import com.databricks.jdbc.model.client.thrift.generated.TTypeEntry;
 import com.databricks.jdbc.model.client.thrift.generated.TTypeId;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.Year;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.SignStyle;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
+import java.util.GregorianCalendar;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.DoubleAccumulator;
+import java.util.concurrent.atomic.DoubleAdder;
+import java.util.concurrent.atomic.LongAccumulator;
+import java.util.concurrent.atomic.LongAdder;
 import org.apache.arrow.vector.types.DateUnit;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
 
 /**
  * Utility class for handling various type conversions and mappings between <a
@@ -30,6 +52,14 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 public class DatabricksTypeUtil {
 
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(DatabricksTypeUtil.class);
+  private static final long MIN_SAFE_AD_MILLIS =
+      Instant.parse("0001-02-01T00:00:00Z").toEpochMilli();
+  private static final long MAX_SAFE_AD_MILLIS =
+      Instant.parse("9999-12-01T00:00:00Z").toEpochMilli();
+  private static final DateTimeFormatter ISO_YEAR =
+      new DateTimeFormatterBuilder()
+          .appendValue(ChronoField.YEAR, 4, 10, SignStyle.NORMAL)
+          .toFormatter(Locale.ROOT);
   public static final String BIGINT = "BIGINT";
   public static final String LONG = "LONG";
   public static final String BINARY = "BINARY";
@@ -114,6 +144,9 @@ public class DatabricksTypeUtil {
    * ColumnInfoTypeName#USER_DEFINED_TYPE} for unrecognized types.
    */
   public static ColumnInfoTypeName getColumnInfoType(String typeName) {
+    if (isTimeType(typeName)) {
+      return ColumnInfoTypeName.TIME;
+    }
     switch (typeName) {
       case DatabricksTypeUtil.CHAR:
       case DatabricksTypeUtil.NCHAR:
@@ -214,6 +247,8 @@ public class DatabricksTypeUtil {
         return Types.VARCHAR;
       case TIMESTAMP:
         return Types.TIMESTAMP;
+      case TIME:
+        return Types.TIME;
       case DATE:
         return Types.DATE;
       case STRUCT:
@@ -266,6 +301,8 @@ public class DatabricksTypeUtil {
         return "java.lang.String";
       case TIMESTAMP:
         return "java.sql.Timestamp";
+      case TIME:
+        return TimeConverter.DEFAULT_OBJECT_CLASS.getName();
       case DATE:
         return "java.sql.Date";
       case STRUCT:
@@ -335,6 +372,8 @@ public class DatabricksTypeUtil {
         // https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/Timestamp.html#toString()
       case DATE:
         return 10;
+      case TIME:
+        return 8 + (scale > 0 ? scale + 1 : 0);
       case NULL:
         return 4; // Length of `NULL`
       case ARRAY:
@@ -356,6 +395,8 @@ public class DatabricksTypeUtil {
    */
   public static int getDisplaySize(int sqlType, int precision) {
     switch (sqlType) {
+      case Types.TIME:
+        return precision;
       case Types.SMALLINT:
       case Types.INTEGER:
         return precision + 1;
@@ -538,7 +579,42 @@ public class DatabricksTypeUtil {
     return obj instanceof java.sql.Timestamp
         || obj instanceof java.time.LocalDateTime
         || obj instanceof java.time.Instant
+        || obj instanceof java.time.OffsetDateTime
         || obj instanceof java.time.ZonedDateTime;
+  }
+
+  public static String getParameterValueString(ColumnInfoTypeName type, Object value) {
+    if (value == null) {
+      return null;
+    }
+    if (value.getClass() == java.sql.Timestamp.class || value.getClass() == java.sql.Date.class) {
+      long millis = ((java.util.Date) value).getTime();
+      if (millis >= MIN_SAFE_AD_MILLIS && millis <= MAX_SAFE_AD_MILLIS) {
+        return value.toString();
+      }
+      Calendar calendar = new GregorianCalendar();
+      calendar.setTime((java.util.Date) value);
+      int year = calendar.get(Calendar.YEAR);
+      if (calendar.get(Calendar.ERA) == GregorianCalendar.BC) {
+        year = 1 - year;
+      }
+      String text = value.toString();
+      return year > 0 && year <= 9999
+          ? text
+          : ISO_YEAR.format(Year.of(year)) + text.substring(text.indexOf('-'));
+    }
+    if (type == ColumnInfoTypeName.TIMESTAMP) {
+      OffsetDateTime timestamp =
+          value instanceof ZonedDateTime
+              ? ((ZonedDateTime) value).toOffsetDateTime()
+              : value instanceof OffsetDateTime ? (OffsetDateTime) value : null;
+      if (timestamp != null) {
+        return timestamp.getSecond() == 0 && timestamp.getNano() == 0
+            ? timestamp.toLocalDateTime() + ":00" + timestamp.getOffset()
+            : timestamp.toString();
+      }
+    }
+    return value.toString();
   }
 
   public static boolean isDate(Object obj) {
@@ -547,6 +623,57 @@ public class DatabricksTypeUtil {
 
   public static boolean isTemporalType(Object obj) {
     return isTimestamp(obj) || isDate(obj);
+  }
+
+  public static boolean isTimeType(String typeName) {
+    if (typeName == null) {
+      return false;
+    }
+    String normalized = typeName.trim();
+    return normalized.equalsIgnoreCase(TIME) || normalized.regionMatches(true, 0, "TIME(", 0, 5);
+  }
+
+  public static int[] getTimePrecisionAndScale(String typeText) {
+    int open = typeText == null ? -1 : typeText.indexOf('(');
+    int close = open < 0 ? -1 : typeText.indexOf(')', open);
+    int scale = 6;
+    if (close > open && open >= 0) {
+      try {
+        int parsed = Integer.parseInt(typeText.substring(open + 1, close).trim());
+        if (parsed >= 0 && parsed <= 9) {
+          scale = parsed;
+        }
+      } catch (NumberFormatException ignored) {
+      }
+    }
+    return new int[] {8 + (scale > 0 ? scale + 1 : 0), scale};
+  }
+
+  public static String getArrowTypeText(Field field) {
+    String typeText = field.getMetadata().get(ARROW_METADATA_KEY);
+    String precision = field.getMetadata().get("SPARK::time::precision");
+    if ((typeText == null || TIME.equalsIgnoreCase(typeText)) && precision != null) {
+      return "TIME(" + precision + ")";
+    }
+    if (typeText == null && field.getType() instanceof ArrowType.Time) {
+      return "TIME(" + getTimeScale(((ArrowType.Time) field.getType()).getUnit()) + ")";
+    }
+    return typeText;
+  }
+
+  private static int getTimeScale(TimeUnit unit) {
+    switch (unit) {
+      case SECOND:
+        return 0;
+      case MILLISECOND:
+        return 3;
+      case MICROSECOND:
+        return 6;
+      case NANOSECOND:
+        return 9;
+      default:
+        throw new IllegalArgumentException("Unsupported TIME unit: " + unit);
+    }
   }
 
   public static TPrimitiveTypeEntry getTPrimitiveTypeOrDefault(TTypeDesc typeDesc) {
@@ -598,6 +725,73 @@ public class DatabricksTypeUtil {
         throw new DatabricksSQLFeatureNotSupportedException(
             "Unsupported mapping of Thrift to ArrowType: " + typeId);
     }
+  }
+
+  /**
+   * Custom Numbers with non-decimal text fall back to {@code doubleValue()}, which can lose
+   * precision beyond about 15-17 significant digits.
+   */
+  public static BigDecimal toBigDecimal(Object value) {
+    if (value instanceof BigDecimal) {
+      return (BigDecimal) value;
+    }
+    if (value instanceof BigInteger) {
+      return new BigDecimal((BigInteger) value);
+    }
+    if (value instanceof Byte
+        || value instanceof Short
+        || value instanceof Integer
+        || value instanceof Long
+        || value instanceof AtomicInteger
+        || value instanceof AtomicLong
+        || value instanceof LongAccumulator
+        || value instanceof LongAdder) {
+      return BigDecimal.valueOf(((Number) value).longValue());
+    }
+    if (value instanceof Float) {
+      return new BigDecimal(Float.toString((Float) value));
+    }
+    if (value instanceof Double
+        || value instanceof DoubleAdder
+        || value instanceof DoubleAccumulator) {
+      return new BigDecimal(Double.toString(((Number) value).doubleValue()));
+    }
+    if (value instanceof Number) {
+      try {
+        return new BigDecimal(value.toString().trim());
+      } catch (NumberFormatException exception) {
+        return BigDecimal.valueOf(((Number) value).doubleValue());
+      }
+    }
+    return new BigDecimal(value.toString().trim());
+  }
+
+  public static boolean isDecimalWithinBounds(BigDecimal value) {
+    long scale = value.scale();
+    long normalizedScale = Math.max(0, scale);
+    long normalizedPrecision = Math.max(value.precision() - Math.min(0, scale), normalizedScale);
+    return normalizedPrecision <= 38 && normalizedScale <= 38;
+  }
+
+  public static BigDecimal normalizeDecimal(BigDecimal value, boolean validatePrecision) {
+    if (!isDecimalWithinBounds(value)) {
+      if (!validatePrecision) {
+        return value;
+      }
+      if (value.signum() == 0) {
+        return BigDecimal.ZERO;
+      }
+      long integerDigits = (long) value.precision() - value.scale();
+      if (integerDigits > 38) {
+        throw new ArithmeticException("DECIMAL precision and scale must not exceed 38");
+      }
+      int targetScale = (int) Math.max(0, Math.min(value.scale(), 38 - Math.max(integerDigits, 0)));
+      if ((long) value.scale() - targetScale >= value.precision()) {
+        throw new ArithmeticException("DECIMAL precision and scale must not exceed 38");
+      }
+      value = value.setScale(targetScale, RoundingMode.UNNECESSARY);
+    }
+    return value.scale() < 0 ? value.setScale(0) : value;
   }
 
   /*
