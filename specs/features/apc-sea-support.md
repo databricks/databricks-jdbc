@@ -130,7 +130,8 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   `getMetaDataFromDescribeQuery` quotes each real `?` with
   `SQLInterpolator.surroundPlaceholdersWithQuotes` but passes the original bindings to the new
   statement. `SQLInterpolator.interpolateSQL` ignores those quoted literals and rejects the
-  nonempty binding map, so APC capability-based interpolation needs a separate metadata path.
+  nonempty binding map when `supportManyParameters=1`. This existing behavior also applies to
+  APC Thrift and is not changed for APC SEA.
   - `DatabricksSession#open` has Reyden KP001 Thrift→SEA recovery intended for warehouses, but
   its failure handler checks only the default Thrift path, not the compute type; an APC Thrift
   choice can therefore switch to SEA. Scope this recovery to warehouses so APC routing remains
@@ -267,19 +268,13 @@ the version alone never enables native batching. The native ExecuteStatement JSO
 `"parameter_sets":[{"parameters":[...]}]`, one nested `parameters` array per ordered input set,
 and omits the mutually exclusive top-level `parameters` field entirely. For APC below V10, with
 native batching off, or without that executor, execute each parameter set separately rather than
-combining sets through `EnableBatchedInserts`. V8–V9 use native `parameters` per execution; below V8 uses the existing
-client-interpolation and escaping path regardless of `supportManyParameters`. A missing protocol
-version is treated conservatively as below V8. For both cases, interpolate each execution's bound
-values into its SQL before sending the request and pass no native bindings. Passing an empty
-parameter collection is equivalent to no native bindings; the serialized field need not be absent
-unless the server contract distinguishes an empty list from omission. The connection ID does not
-serialize the protocol version. Only the live CreateSession response on the current connection
-grants capabilities. For APC `PreparedStatement.getMetaData()` before execution, build
-`DESCRIBE QUERY` from the original SQL with real placeholders quoted as literal `'?'`, then
-execute that metadata query with no original parameter bindings at any protocol version. Do not
-interpolate the quoted DESCRIBE SQL with the original bindings: `SQLInterpolator` excludes those
-literals and would raise a parameter-count error below V8 or with a missing version. This lookup
-does not execute the original prepared SQL or change its bindings.
+combining sets through `EnableBatchedInserts`. V8–V9 use native `parameters` per execution. Below
+V8, or when the protocol version is missing, omit native bindings and preserve APC Thrift's
+existing `supportManyParameters`-controlled interpolation behavior; do not force successful
+client interpolation for APC SEA. Passing an empty parameter collection is equivalent to no
+native bindings; the serialized field need not be absent unless the server contract distinguishes
+an empty list from omission. The connection ID does not serialize the protocol version. Only the
+live CreateSession response on the current connection grants capabilities.
 Native batch update counts use the existing shared result-count reader,
 including backend `affected_rows` expanded by `repeat_count`, matching APC Thrift. If native
 execution fails, report batch failure without claiming any individual set succeeded.
@@ -480,15 +475,11 @@ and work on the same connection. GIVEN internal catalog/schema SELECTs THEN thei
 converters. Warehouse metadata request fixtures remain unchanged.
 
 - AC6: GIVEN an APC-SEA session with `negotiated_protocol_version` below V8 WHEN a
-parameterized statement is executed THEN no native parameter bindings are sent and the bound
-values reach the server through the existing client-interpolation and escaping path. A test asserts
-the captured SQL contains the escaped bound values (including quotes and backslashes) and no
-unbound `?` placeholder. An empty parameter collection is acceptable and is equivalent to field
-omission unless the server contract distinguishes them. The same capability gate applies when the
-version is missing. GIVEN the same session (or a missing version) WHEN
-`PreparedStatement.getMetaData()` is called before execution with bound parameters THEN the
-captured `DESCRIBE QUERY` request contains the placeholders as quoted `'?'` literals, carries no
-original bindings, and succeeds without a parameter-count error.
+parameterized statement is executed THEN no native parameter bindings are sent. The SQL follows
+the existing `supportManyParameters` behavior rather than forcing interpolation for APC SEA,
+matching APC Thrift; successful execution below V8 is not required by this specification. An empty
+parameter collection is acceptable and is equivalent to field omission unless the server contract
+distinguishes them. The same capability gate applies when the version is missing.
 - AC7: GIVEN `UseThriftClient=0` and the APC flag ON on AIX/PowerPC with Arrow unavailable WHEN a
 connection is opened THEN the Arrow prerequisite takes precedence, the pre-connection routing
 decision selects Thrift.
@@ -566,9 +557,9 @@ behavior, including backend `affected_rows` expanded by `repeat_count`. GIVEN th
 fails THEN it does not claim a partial success. GIVEN V10 with `EnableNativeBatching=0` or no supported
 executor, or version 42248–42249 (V8–V9), THEN it sends one execution per set with native
 `parameters` and no `parameter_sets`. GIVEN a version below 42248 (below V8) or a missing version
-THEN it sends no native parameter bindings and each set's captured SQL contains that set's bound
-values through the existing client-interpolation and escaping path, with no unbound `?`; an empty
-parameter collection is equivalent to field omission.
+THEN it sends no native parameter bindings and preserves the existing
+`supportManyParameters`-controlled SQL behavior, matching APC Thrift; an empty parameter
+collection is equivalent to field omission.
 For every non-native case, `EnableBatchedInserts=1` does not combine sets into a multi-row INSERT;
 update counts preserve input order and a failure stops subsequent sets.
 - AC18: GIVEN an APC-SEA statement with `setQueryTimeout(n)` WHEN it runs longer than `n`
@@ -592,9 +583,9 @@ metadata parameter has no effect.
 does not execute the third and throws `BatchUpdateException` with the first command's count.
 - AC23: GIVEN an APC CreateSession response with no `negotiated_protocol_version` WHEN a
 parameterized query or prepared batch is executed THEN the driver treats the capability as below
-V8 and sends no native `parameters` or `parameter_sets` bindings; captured SQL contains the bound
-values through the existing client-interpolation and escaping path. An empty parameter collection is
-acceptable and is equivalent to omission unless the server contract distinguishes them.
+V8 and sends no native `parameters` or `parameter_sets` bindings while preserving the existing
+`supportManyParameters`-controlled SQL behavior. An empty parameter collection is acceptable and
+is equivalent to omission unless the server contract distinguishes them.
 - AC24: GIVEN an APC-SEA connection with `EnableHeartbeat=1` WHEN a completed ResultSet remains
 open beyond multiple heartbeat intervals THEN no heartbeat task is scheduled, no
 `GetStatementStatus`, `/status`, or heartbeat `GetStatementResult` request is sent, and the driver
@@ -898,10 +889,9 @@ the server-provided TTL (default 15 minutes,
   than assuming all responses from a connection or DBR version use the same representation.
 - Native metadata results have different columns than SHOW-command results; choosing the wrong
 decoder silently corrupts `DatabaseMetaData` — gate strictly on `is_native_metadata_result`.
-- APC sessions below protocol V8 or with a missing version force the existing client-interpolation
-  and escaping path regardless of `supportManyParameters`, then send no native bindings. Keep the
-  capability override consistent across single prepared execution, prepared batches, and
-  parameterized metadata SELECTs.
+- APC sessions below protocol V8 or with a missing version send no native bindings and preserve
+  APC Thrift's existing `supportManyParameters`-controlled interpolation behavior. Do not promise
+  successful parameterized execution where APC Thrift does not provide it.
 - The existing `EnableBatchedInserts` legacy path can combine several prepared parameter sets;
   bypass it for APC whenever `parameter_sets` is unavailable so the one-execution-per-set contract
   in AC17 remains true. The native executor is currently unwired and must be added explicitly.
@@ -1031,13 +1021,10 @@ implementation review; its completion includes external dogfood gates.
   Below V10, when opt-in is off, or without an
   executor, send one execution per set and bypass `EnableBatchedInserts` multi-row combining.
   For a successful native request use the shared APC Thrift result-count reader, including
-  `affected_rows` expanded by `repeat_count`. Below V8 or when the version is missing, force
-  client interpolation regardless of `supportManyParameters`: interpolate each single execution
-  or prepared-batch set with `SQLInterpolator`, send the escaped SQL with no unbound `?`, and pass
-  no native bindings. Accept an empty parameter collection as equivalent to field omission.
-  Capture the SQL and assert quotes, backslashes, and delimiters are escaped. For pre-execution
-  `getMetaData()`, run the quoted `DESCRIBE QUERY` with no original bindings at every protocol
-  version, and test it below V8 and with a missing version. Keep non-parameterized
+  `affected_rows` expanded by `repeat_count`. Below V8 or when the version is missing, pass no
+  native bindings and preserve the existing `supportManyParameters`-controlled SQL behavior,
+  matching APC Thrift. Accept an empty parameter collection as equivalent to field omission.
+  Keep non-parameterized
   batches sequential with one ExecuteStatement per SQL (R6,
   R15; AC6, AC17, AC22, AC23, AC29). On V8+ APC sessions, reject complex logical bindings before
   native single-query serialization or any batch request, including ARRAY/STRUCT accepted via
@@ -1072,9 +1059,8 @@ implementation review; its completion includes external dogfood gates.
   `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native
   header, the fully-sync header when `EnableSeaSyncMetadata=1` and not when it is `0`, and ordinary
   result decoding before their existing JDBC metadata conversion. At V8 or newer retain native
-  scalar bindings; below V8 or with a missing version, force
-  `SQLInterpolator` regardless of `supportManyParameters`, send the escaped SQL with no unbound
-  `?`, and pass no native bindings. Internal
+  scalar bindings; below V8 or with a missing version, pass no native bindings and preserve the
+  existing APC Thrift behavior without adding forced interpolation. Internal
   `getCurrentCatalog`/`getCurrentCatalogAndSchema` SELECTs use `ARROW_BATCH`, omit the
   metadata-operation header, send the fully-sync header when `EnableSeaSyncMetadata=1`, and omit
   it when `EnableSeaSyncMetadata=0`.
