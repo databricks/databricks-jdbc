@@ -246,10 +246,11 @@ consistent. Both representations use native-Thrift-shaped metadata decoding when
 operation: internal catalog/schema SELECTs have no operation type, while `listProcedures` and
 `listProcedureColumns` pass `GET_PROCEDURES` and `GET_PROCEDURE_COLUMNS` for parameterized SELECTs.
 For APC, all four SELECT paths use `ARROW_BATCH` and `INLINE_OR_EXTERNAL_LINKS` and decode as
-ordinary query results before their existing JDBC metadata conversion. Current catalog/schema
-SELECTs omit `X-Databricks-Metadata-Operation-Type` and may send
-`X-Databricks-Sea-Can-Run-Fully-Sync` under the existing synchronous setting. Procedure SELECTs
-send their `GET_PROCEDURES` or `GET_PROCEDURE_COLUMNS` operation header but do not send
+ordinary query results before their existing JDBC metadata conversion. All four synchronous
+SELECT paths send `X-Databricks-Sea-Can-Run-Fully-Sync: true` when
+`EnableSeaSyncMetadata=1` and omit it when `EnableSeaSyncMetadata=0`. Current catalog/schema
+SELECTs omit `X-Databricks-Metadata-Operation-Type`. Procedure SELECTs send their
+`GET_PROCEDURES` or `GET_PROCEDURE_COLUMNS` operation header but do not send
 `X-Databricks-Require-Thrift-Native-Metadata`. Only the seven explicit SHOW operations use
 `ARROW_STREAM` and native-metadata decoding. Pass an explicit SHOW/SELECT signal to request-format
 selection; preserve the existing SEA header behavior and do not change warehouse requests.
@@ -465,8 +466,10 @@ and work on the same connection. GIVEN internal catalog/schema SELECTs THEN thei
 `X-Databricks-Sea-Can-Run-Fully-Sync: true` when `EnableSeaSyncMetadata=1` and omit it when
 `EnableSeaSyncMetadata=0`, and decode through the ordinary query path. GIVEN `getProcedures` and
 `getProcedureColumns` THEN both use `ARROW_BATCH`, send their procedure operation header, omit
-`X-Databricks-Require-Thrift-Native-Metadata`, and pass the ordinary query result to their existing
-JDBC metadata converters. Warehouse metadata request fixtures remain unchanged.
+`X-Databricks-Require-Thrift-Native-Metadata`, send
+`X-Databricks-Sea-Can-Run-Fully-Sync: true` when `EnableSeaSyncMetadata=1` and omit it when
+`EnableSeaSyncMetadata=0`, and pass the ordinary query result to their existing JDBC metadata
+converters. Warehouse metadata request fixtures remain unchanged.
 
 - AC6: GIVEN an APC-SEA session with `negotiated_protocol_version` below V8 WHEN a
 parameterized statement is executed THEN no native parameter bindings are sent and the bound
@@ -747,8 +750,9 @@ propagate without fallback.
    `information_schema` SELECTs through `CommandConstants`: use `ARROW_BATCH`,
    `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native header, and
    ordinary result decoding before their existing metadata conversion. Internal catalog/schema
-   SELECTs use `ARROW_BATCH`, omit the metadata-operation header, and may send the fully-sync
-   header under the existing setting.
+   SELECTs use `ARROW_BATCH` and omit the metadata-operation header. All four synchronous SELECT
+   paths send the fully-sync header when `EnableSeaSyncMetadata=1` and omit it when
+   `EnableSeaSyncMetadata=0`.
    Keep `disposition=INLINE_OR_EXTERNAL_LINKS` for APC SHOW even with
    `EnableSQLExecHybridResults=0`. Synchronous
    SHOW metadata sends `X-Databricks-Sea-Can-Run-Fully-Sync: true` only when
@@ -1052,8 +1056,9 @@ implementation review; its completion includes external dogfood gates.
   follow. The two
   procedure operations carry non-null operation types but run parameterized SELECTs; use
   `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native
-  header, and ordinary result decoding before their existing JDBC metadata conversion. At V8 or
-  newer retain native scalar bindings; below V8 or with a missing version, force
+  header, the fully-sync header when `EnableSeaSyncMetadata=1` and not when it is `0`, and ordinary
+  result decoding before their existing JDBC metadata conversion. At V8 or newer retain native
+  scalar bindings; below V8 or with a missing version, force
   `SQLInterpolator` regardless of `supportManyParameters`, send the escaped SQL with no unbound
   `?`, and pass no native bindings. Internal
   `getCurrentCatalog`/`getCurrentCatalogAndSchema` SELECTs use `ARROW_BATCH`, omit the
