@@ -267,14 +267,15 @@ the version alone never enables native batching. The native ExecuteStatement JSO
 and omits the mutually exclusive top-level `parameters` field entirely. For APC below V10, with
 native batching off, or without that executor, execute each parameter set separately rather than
 combining sets through `EnableBatchedInserts`. V8–V9 use native `parameters` per execution; below V8 uses the existing
-non-native path. A missing protocol version is treated conservatively as below V8:
-native parameters and `parameter_sets` are disabled. Passing an empty parameter collection is
-equivalent to no native bindings; the serialized field need not be absent unless the server
-contract distinguishes an empty list from omission. The connection ID does not serialize the
-protocol version. Only the live CreateSession response on the current connection grants
-capabilities. Native batch update counts use the existing shared result-count reader, including
-backend `affected_rows` expanded by `repeat_count`, matching APC Thrift. If native execution
-fails, report batch failure without claiming any individual set succeeded.
+client-interpolation and escaping path regardless of `supportManyParameters`. A missing protocol
+version is treated conservatively as below V8. For both cases, interpolate each execution's bound
+values into its SQL before sending the request and pass no native bindings. Passing an empty
+parameter collection is equivalent to no native bindings; the serialized field need not be absent
+unless the server contract distinguishes an empty list from omission. The connection ID does not
+serialize the protocol version. Only the live CreateSession response on the current connection
+grants capabilities. Native batch update counts use the existing shared result-count reader,
+including backend `affected_rows` expanded by `repeat_count`, matching APC Thrift. If native
+execution fails, report batch failure without claiming any individual set succeeded.
 - R7: APC uses Thrift only when the connection-scoped routing decision selects Thrift (an explicit
 `UseThriftClient=1`, the legacy `cliservice` path,
 `TreatMetadataCatalogNameAsPattern=1` with no explicit `UseThriftClient`, the
@@ -881,8 +882,10 @@ the server-provided TTL (default 15 minutes,
   than assuming all responses from a connection or DBR version use the same representation.
 - Native metadata results have different columns than SHOW-command results; choosing the wrong
 decoder silently corrupts `DatabaseMetaData` — gate strictly on `is_native_metadata_result`.
-- APC sessions below protocol V8 or with a missing version must not send native bindings. Existing
-  non-native behavior is outside the APC parity contract.
+- APC sessions below protocol V8 or with a missing version force the existing client-interpolation
+  and escaping path regardless of `supportManyParameters`, then send no native bindings. Keep the
+  capability override consistent across single prepared execution, prepared batches, and
+  parameterized metadata SELECTs.
 - The existing `EnableBatchedInserts` legacy path can combine several prepared parameter sets;
   bypass it for APC whenever `parameter_sets` is unavailable so the one-execution-per-set contract
   in AC17 remains true. The native executor is currently unwired and must be added explicitly.
@@ -1012,9 +1015,12 @@ implementation review; its completion includes external dogfood gates.
   Below V10, when opt-in is off, or without an
   executor, send one execution per set and bypass `EnableBatchedInserts` multi-row combining.
   For a successful native request use the shared APC Thrift result-count reader, including
-  `affected_rows` expanded by `repeat_count`. Below V8 or when the version is missing, send no
-  native bindings; accept an empty parameter collection as equivalent to field omission. Keep
-  non-parameterized batches sequential with one ExecuteStatement per SQL (R6,
+  `affected_rows` expanded by `repeat_count`. Below V8 or when the version is missing, force
+  client interpolation regardless of `supportManyParameters`: interpolate each single execution
+  or prepared-batch set with `SQLInterpolator`, send the escaped SQL with no unbound `?`, and pass
+  no native bindings. Accept an empty parameter collection as equivalent to field omission.
+  Capture the SQL and assert quotes, backslashes, and delimiters are escaped. Keep non-parameterized
+  batches sequential with one ExecuteStatement per SQL (R6,
   R15; AC6, AC17, AC22, AC23, AC29). On V8+ APC sessions, reject complex logical bindings before
   native single-query serialization or any batch request, including ARRAY/STRUCT accepted via
   `setObject`; captured fake-service tests assert no request and the existing
@@ -1046,9 +1052,13 @@ implementation review; its completion includes external dogfood gates.
   follow. The two
   procedure operations carry non-null operation types but run parameterized SELECTs; use
   `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, their metadata-operation header, no require-native
-  header, and ordinary result decoding before their existing JDBC metadata conversion. Internal
+  header, and ordinary result decoding before their existing JDBC metadata conversion. At V8 or
+  newer retain native scalar bindings; below V8 or with a missing version, force
+  `SQLInterpolator` regardless of `supportManyParameters`, send the escaped SQL with no unbound
+  `?`, and pass no native bindings. Internal
   `getCurrentCatalog`/`getCurrentCatalogAndSchema` SELECTs use `ARROW_BATCH`, omit the
-  metadata-operation header, and may send the fully-sync header under the existing setting.
+  metadata-operation header, send the fully-sync header when `EnableSeaSyncMetadata=1`, and omit
+  it when `EnableSeaSyncMetadata=0`.
   Warehouse requests stay unchanged. For SHOW responses, use `manifest.format` to select the
   decoder: `ARROW_STREAM` reads `attachment`, while `COLUMN_BASED_SET` reads `columnar_data`.
   Capture synchronous requests for all seven SHOW operations with the sync setting both enabled
