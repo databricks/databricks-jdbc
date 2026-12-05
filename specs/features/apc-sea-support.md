@@ -322,7 +322,9 @@ for synchronous execution with direct results and `0s` for asynchronous executio
 results are disabled. Reyder accepts `0s` as the SEA duration-string representation of zero; no
 APC-specific timeout override is needed.
 - R11: Every APC Arrow-based result requires a non-empty `manifest.arrow_schema`; its absence is
-a result parsing error. Metadata HIVE results intentionally omit `arrow_schema` and use
+a result parsing error raised as a `DatabricksSQLException` carrying the existing
+`DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR` (22000); no new code is added. Metadata
+HIVE results intentionally omit `arrow_schema` and use
 `manifest.schema` through the `columnar_data` decoder. `total_byte_count` does not change decoding
 or paging.
 - R12: APC result fetching pages by `next_chunk_index` and `row_offset`, never relies on
@@ -519,7 +521,8 @@ the request is captured THEN `wait_timeout` is `0s`, not an omitted or nonzero d
 primitive, decimal, array, map, struct, interval, geography, geometry, timestamp, timestamp_ntz,
 and variant columns WHEN the ResultSet is read THEN values and `ResultSetMetaData` match the same
 query over Thrift. GIVEN an Arrow-based response with missing or empty `arrow_schema` THEN result
-construction fails with a clear parsing error. Metadata HIVE results with no `arrow_schema`
+construction fails with a clear parsing error, and a unit test asserts the emitted error name
+`ARROW_SCHEMA_PARSING_ERROR` and numeric vendor code 22000. Metadata HIVE results with no `arrow_schema`
 continue to decode from `manifest.schema` and `chunk.columnar_data`.
 - AC14: GIVEN an APC result with empty `total_chunk_count`/`total_row_count` spread across
 several chunks WHEN the ResultSet is iterated THEN the driver fetches with `row_offset` starting
