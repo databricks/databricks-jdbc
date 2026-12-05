@@ -274,7 +274,13 @@ values into its SQL before sending the request and pass no native bindings. Pass
 parameter collection is equivalent to no native bindings; the serialized field need not be absent
 unless the server contract distinguishes an empty list from omission. The connection ID does not
 serialize the protocol version. Only the live CreateSession response on the current connection
-grants capabilities. Native batch update counts use the existing shared result-count reader,
+grants capabilities. For APC `PreparedStatement.getMetaData()` before execution, build
+`DESCRIBE QUERY` from the original SQL with real placeholders quoted as literal `'?'`, then
+execute that metadata query with no original parameter bindings at any protocol version. Do not
+interpolate the quoted DESCRIBE SQL with the original bindings: `SQLInterpolator` excludes those
+literals and would raise a parameter-count error below V8 or with a missing version. This lookup
+does not execute the original prepared SQL or change its bindings.
+Native batch update counts use the existing shared result-count reader,
 including backend `affected_rows` expanded by `repeat_count`, matching APC Thrift. If native
 execution fails, report batch failure without claiming any individual set succeeded.
 - R7: APC uses Thrift only when the connection-scoped routing decision selects Thrift (an explicit
@@ -477,7 +483,10 @@ values reach the server through the existing client-interpolation and escaping p
 the captured SQL contains the escaped bound values (including quotes and backslashes) and no
 unbound `?` placeholder. An empty parameter collection is acceptable and is equivalent to field
 omission unless the server contract distinguishes them. The same capability gate applies when the
-version is missing.
+version is missing. GIVEN the same session (or a missing version) WHEN
+`PreparedStatement.getMetaData()` is called before execution with bound parameters THEN the
+captured `DESCRIBE QUERY` request contains the placeholders as quoted `'?'` literals, carries no
+original bindings, and succeeds without a parameter-count error.
 - AC7: GIVEN `UseThriftClient=0` and the APC flag ON on AIX/PowerPC with Arrow unavailable WHEN a
 connection is opened THEN the Arrow prerequisite takes precedence, the pre-connection routing
 decision selects Thrift.
@@ -1023,7 +1032,9 @@ implementation review; its completion includes external dogfood gates.
   client interpolation regardless of `supportManyParameters`: interpolate each single execution
   or prepared-batch set with `SQLInterpolator`, send the escaped SQL with no unbound `?`, and pass
   no native bindings. Accept an empty parameter collection as equivalent to field omission.
-  Capture the SQL and assert quotes, backslashes, and delimiters are escaped. Keep non-parameterized
+  Capture the SQL and assert quotes, backslashes, and delimiters are escaped. For pre-execution
+  `getMetaData()`, run the quoted `DESCRIBE QUERY` with no original bindings at every protocol
+  version, and test it below V8 and with a missing version. Keep non-parameterized
   batches sequential with one ExecuteStatement per SQL (R6,
   R15; AC6, AC17, AC22, AC23, AC29). On V8+ APC sessions, reject complex logical bindings before
   native single-query serialization or any batch request, including ARRAY/STRUCT accepted via
