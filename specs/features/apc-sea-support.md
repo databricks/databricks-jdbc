@@ -170,6 +170,42 @@ adds APC request targeting and Arrow-batch result handling, enables the prototyp
 uses `UseThriftClient=0/1` to select SEA/Thrift, and emits `JDBC_APC_ROUTE` markers. It is an
 iteration baseline, not the production implementation described by the requirements below.
 
+## Result class architecture
+
+```mermaid
+flowchart TD
+  F["ExecutionResultFactory"] --> M{"manifest.format"}
+
+  M -->|ARROW_BATCH or ARROW_STREAM| A["ArrowResult<br/>(IExecutionResult)"]
+  M -->|COLUMN_BASED_SET| C["StreamingColumnarResult<br/>(IExecutionResult)"]
+
+  A --> D{"Result data"}
+  D -->|external_links| S["StreamingChunkProvider"]
+  D -->|inline arrow_batches or attachment| P["PagedArrowChunkProvider"]
+  P --> PD{"PageDecoder"}
+  PD -->|ARROW_BATCH| AB["ArrowBatchPageDecoder"]
+  PD -->|ARROW_STREAM| AS["ArrowStreamPageDecoder"]
+  S --> RC["ArrowResultChunk"]
+  AB --> RC
+  AS --> RC
+  RC --> RI["ArrowResultChunkIterator"]
+  RI --> J["JDBC ResultSet"]
+
+  C --> BF{"ThriftBatchFetcher"}
+  BF -->|Thrift FetchResults| TB["ThriftBatchFetcherImpl"]
+  BF -->|SEA GetResultData + columnar_data| SB["SeaColumnarBatchFetcher"]
+  TB --> SP["ThriftStreamingProvider<br/>&lt;ColumnarRowView&gt;"]
+  SB --> SP
+  SP --> CP["ColumnarResponseProcessor"]
+  CP --> CV["ColumnarRowView"]
+  CV --> J
+```
+
+`ExecutionResultFactory` selects the result hierarchy from the returned manifest format. Arrow
+inline paging differs only by `PageDecoder`; external-link results reuse
+`StreamingChunkProvider`. Columnar Thrift and SEA results differ only by `ThriftBatchFetcher`,
+then share the existing provider, response processor, row view, and JDBC cursor path.
+
 ## Requirements
 
 - R1: APC routing to SEA is controlled by a dedicated APC client-config flag (Q8), separate from
