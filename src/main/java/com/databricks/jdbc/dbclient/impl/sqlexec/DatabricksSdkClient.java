@@ -1064,8 +1064,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
             .setStatement(sql)
             .setDisposition(disposition)
             .setFormat(format)
-            .setResultCompression(compressionCodec)
-            .setParameters(parameterListItems);
+            .setResultCompression(compressionCodec);
+    if (!isApc || ApcParameterCapabilities.supportsNativeParameters(session)) {
+      request.setParameters(parameterListItems);
+    }
     if (isApc) {
       request.setSessionId(session.getSessionId()).setBackendCompute(backendCompute);
     } else if (!realtimeSession) {

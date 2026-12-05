@@ -778,6 +778,13 @@ public class DatabricksSdkClientTest {
     when(session.getSessionId()).thenReturn(SESSION_ID);
     when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
     when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(session.getSessionInfo())
+        .thenReturn(
+            ImmutableSessionInfo.builder()
+                .sessionId(SESSION_ID)
+                .computeResource(allPurposeCluster)
+                .negotiatedProtocolVersion(ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION)
+                .build());
     when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
         .thenReturn(
             new ExecuteStatementResponse()
@@ -803,6 +810,41 @@ public class DatabricksSdkClientTest {
     }
     assertEquals("100", parametersByOrdinal.get(1).getValue());
     assertEquals("value", parametersByOrdinal.get(4).getValue());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(longs = 42247L)
+  public void testApcOmitsStatementParametersWithoutV8(Long protocolVersion) throws Exception {
+    useRealJsonSerialization();
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    ImmutableSessionInfo.Builder sessionInfo =
+        ImmutableSessionInfo.builder().sessionId(SESSION_ID).computeResource(allPurposeCluster);
+    if (protocolVersion != null) {
+      sessionInfo.negotiatedProtocolVersion(protocolVersion);
+    }
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getSessionInfo()).thenReturn(sessionInfo.build());
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
+
+    databricksSdkClient.executeStatement(
+        STATEMENT, allPurposeCluster, sqlParams, StatementType.QUERY, session, null, null);
+
+    ArgumentCaptor<ExecuteStatementRequest> captor =
+        ArgumentCaptor.forClass(ExecuteStatementRequest.class);
+    verify(apiClient).serialize(captor.capture());
+    assertEquals(STATEMENT, captor.getValue().getStatement());
+    assertNull(captor.getValue().getParameters());
   }
 
   @Test

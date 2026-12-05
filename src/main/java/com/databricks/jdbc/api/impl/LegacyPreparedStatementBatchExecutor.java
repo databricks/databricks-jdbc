@@ -3,7 +3,6 @@ package com.databricks.jdbc.api.impl;
 import com.databricks.jdbc.common.DatabricksJdbcConstants;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.InsertStatementParser;
-import com.databricks.jdbc.common.util.SQLInterpolator;
 import com.databricks.jdbc.exception.DatabricksBatchUpdateException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.log.JdbcLogger;
@@ -87,9 +86,7 @@ class LegacyPreparedStatementBatchExecutor {
       // Calculate how many rows we can fit in one chunk
       int parametersPerRow = insertInfo.getColumnCount();
       int maxRowsPerChunk;
-      boolean interpolate = shouldInterpolateParameters();
-
-      if (interpolate) {
+      if (interpolateParameters) {
         // When parameter interpolation is enabled (supportManyParameters=1), there is no
         // parameter limit since values are interpolated directly into the SQL string.
         // Try to execute all rows in a single batch, only limited by configured BatchInsertSize
@@ -141,12 +138,12 @@ class LegacyPreparedStatementBatchExecutor {
 
         // Execute this chunk
         String sqlToExecute =
-            interpolate
+            interpolateParameters
                 ? com.databricks.jdbc.common.util.SQLInterpolator.interpolateSQL(
                     multiRowSql, chunkParams)
                 : multiRowSql;
         Map<Integer, ImmutableSqlParameter> paramsToSend =
-            interpolate ? new HashMap<>() : chunkParams;
+            interpolateParameters ? new HashMap<>() : chunkParams;
         statementExecutor.execute(sqlToExecute, paramsToSend, StatementType.UPDATE, false);
 
         // Set update counts for this chunk (each row typically affects 1 row)
@@ -180,16 +177,9 @@ class LegacyPreparedStatementBatchExecutor {
     for (int sqlQueryIndex = 0; sqlQueryIndex < batchParameterSets.size(); sqlQueryIndex++) {
       BatchParameterSet batchParameterSet = batchParameterSets.get(sqlQueryIndex);
       try {
-        Map<Integer, ImmutableSqlParameter> parameters = batchParameterSet.getParameterBindings();
-        // Individual execution keeps native bindings for supportManyParameters=1; only APC
-        // sessions whose negotiated protocol predates native parameters need client-side
-        // interpolation here.
-        boolean interpolate = requiresApcInterpolationFallback();
-        String sqlToExecute = interpolate ? SQLInterpolator.interpolateSQL(sql, parameters) : sql;
-        Map<Integer, ImmutableSqlParameter> parametersToSend =
-            interpolate ? new HashMap<>() : parameters;
         DatabricksResultSet resultSet =
-            statementExecutor.execute(sqlToExecute, parametersToSend, StatementType.UPDATE, false);
+            statementExecutor.execute(
+                sql, batchParameterSet.getParameterBindings(), StatementType.UPDATE, false);
         largeUpdateCount[sqlQueryIndex] = resultSet.getUpdateCount();
       } catch (Exception e) {
         LOGGER.error(
@@ -207,14 +197,5 @@ class LegacyPreparedStatementBatchExecutor {
       }
     }
     return largeUpdateCount;
-  }
-
-  private boolean shouldInterpolateParameters() {
-    return interpolateParameters || requiresApcInterpolationFallback();
-  }
-
-  private boolean requiresApcInterpolationFallback() {
-    return ApcParameterCapabilities.isApcSea(connection.getSession())
-        && !ApcParameterCapabilities.negotiatedNativeParameters(connection.getSession());
   }
 }

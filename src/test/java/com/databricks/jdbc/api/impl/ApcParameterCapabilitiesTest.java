@@ -38,10 +38,10 @@ class ApcParameterCapabilitiesTest {
   }
 
   @Test
-  void explicitInterpolationDisablesNativeCapabilities() {
+  void explicitInterpolationOnlyDisablesNativeBatching() {
     IDatabricksSession session = session(42250L, true);
 
-    assertFalse(ApcParameterCapabilities.supportsNativeParameters(session));
+    assertTrue(ApcParameterCapabilities.supportsNativeParameters(session));
     assertFalse(ApcParameterCapabilities.supportsNativeBatch(session));
   }
 

@@ -17,10 +17,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.databricks.jdbc.api.impl.ApcParameterCapabilities;
 import com.databricks.jdbc.api.impl.DatabricksResultSet;
 import com.databricks.jdbc.api.impl.DatabricksResultSetMetaData;
-import com.databricks.jdbc.api.impl.ImmutableSessionInfo;
 import com.databricks.jdbc.api.impl.ImmutableSqlParameter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
@@ -1659,23 +1657,18 @@ public class DatabricksMetadataQueryClientTest {
         1, ((DatabricksResultSetMetaData) actualResult.getMetaData()).getTotalRows(), description);
   }
 
-  @ParameterizedTest
-  @MethodSource("apcProcedureParameterParams")
-  void listProceduresOnApcUsesNegotiatedParameterSupport(
-      long protocolVersion, String expectedSql, int expectedParamCount) throws SQLException {
+  @Test
+  void listProceduresPreservesBindingsForTransportGating() throws SQLException {
     AllPurposeCluster cluster = new AllPurposeCluster("org", "cluster");
-    IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
-    when(context.supportManyParameters()).thenReturn(false);
-    when(session.getConnectionContext()).thenReturn(context);
     when(session.getComputeResource()).thenReturn(cluster);
-    when(session.getSessionInfo())
-        .thenReturn(
-            ImmutableSessionInfo.builder()
-                .sessionId("session")
-                .computeResource(cluster)
-                .negotiatedProtocolVersion(protocolVersion)
-                .build());
     DatabricksMetadataQueryClient metadataClient = new DatabricksMetadataQueryClient(mockClient);
+    String expectedSql =
+        "SELECT routine_catalog, routine_schema, routine_name, comment, specific_name"
+            + " FROM `catalog1`.information_schema.routines"
+            + " WHERE routine_type = 'PROCEDURE'"
+            + " AND routine_schema LIKE ?"
+            + " AND routine_name LIKE ?"
+            + " ORDER BY routine_catalog, routine_schema, routine_name";
     @SuppressWarnings("unchecked")
     ArgumentCaptor<Map<Integer, ImmutableSqlParameter>> paramsCaptor =
         ArgumentCaptor.forClass(Map.class);
@@ -1694,27 +1687,7 @@ public class DatabricksMetadataQueryClientTest {
 
     metadataClient.listProcedures(session, TEST_CATALOG, TEST_SCHEMA, TEST_PROCEDURE_PATTERN);
 
-    assertEquals(expectedParamCount, paramsCaptor.getValue().size());
-  }
-
-  private static Stream<Arguments> apcProcedureParameterParams() {
-    String prefix =
-        "SELECT routine_catalog, routine_schema, routine_name, comment, specific_name"
-            + " FROM `catalog1`.information_schema.routines"
-            + " WHERE routine_type = 'PROCEDURE'";
-    String suffix = " ORDER BY routine_catalog, routine_schema, routine_name";
-    return Stream.of(
-        Arguments.of(
-            ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION - 1,
-            prefix
-                + " AND routine_schema LIKE 'testSchema'"
-                + " AND routine_name LIKE 'procedurePattern'"
-                + suffix,
-            0),
-        Arguments.of(
-            ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION,
-            prefix + " AND routine_schema LIKE ?" + " AND routine_name LIKE ?" + suffix,
-            2));
+    assertEquals(2, paramsCaptor.getValue().size());
   }
 
   // ==================== listProcedureColumns tests ====================

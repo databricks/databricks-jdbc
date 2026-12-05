@@ -5,7 +5,6 @@ import static com.databricks.jdbc.common.DatabricksJdbcConstants.SYNTAX_OR_ACCES
 import static com.databricks.jdbc.common.MetadataResultConstants.*;
 import static com.databricks.jdbc.dbclient.impl.common.CommandConstants.METADATA_STATEMENT_ID;
 
-import com.databricks.jdbc.api.impl.ApcParameterCapabilities;
 import com.databricks.jdbc.api.impl.DatabricksResultSet;
 import com.databricks.jdbc.api.impl.ImmutableSqlParameter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
@@ -13,7 +12,6 @@ import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.MetadataOperationType;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.JdbcThreadUtils;
-import com.databricks.jdbc.common.util.SQLInterpolator;
 import com.databricks.jdbc.common.util.WildcardUtil;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.IDatabricksMetadataClient;
@@ -606,12 +604,6 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
       IDatabricksSession session,
       MetadataOperationType metadataOperationType)
       throws SQLException {
-    if (!params.isEmpty()
-        && ApcParameterCapabilities.isApcSea(session)
-        && !ApcParameterCapabilities.supportsNativeParameters(session)) {
-      SQL = SQLInterpolator.interpolateSQL(SQL, params);
-      params = java.util.Collections.emptyMap();
-    }
     return queryExecutionClient.executeStatement(
         SQL,
         session.getComputeResource(),
