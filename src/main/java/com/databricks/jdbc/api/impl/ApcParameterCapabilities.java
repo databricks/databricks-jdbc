@@ -1,6 +1,5 @@
 package com.databricks.jdbc.api.impl;
 
-import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
 import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.DatabricksClientType;
@@ -20,24 +19,14 @@ public final class ApcParameterCapabilities {
   }
 
   public static boolean supportsNativeParameters(IDatabricksSession session) {
-    return !isInterpolationRequested(session) && negotiatedNativeParameters(session);
-  }
-
-  /**
-   * Returns whether the negotiated APC protocol version accepts native parameters, ignoring the
-   * client's supportManyParameters interpolation preference.
-   */
-  public static boolean negotiatedNativeParameters(IDatabricksSession session) {
     return supportsVersion(session, NATIVE_PARAMETERS_VERSION);
   }
 
   public static boolean supportsNativeBatch(IDatabricksSession session) {
-    return !isInterpolationRequested(session) && supportsVersion(session, NATIVE_BATCH_VERSION);
-  }
-
-  private static boolean isInterpolationRequested(IDatabricksSession session) {
-    IDatabricksConnectionContext context = session == null ? null : session.getConnectionContext();
-    return context != null && context.supportManyParameters();
+    return session != null
+        && session.getConnectionContext() != null
+        && !session.getConnectionContext().supportManyParameters()
+        && supportsVersion(session, NATIVE_BATCH_VERSION);
   }
 
   private static boolean supportsVersion(IDatabricksSession session, long minimum) {

@@ -249,7 +249,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
     if (x == null) {
       setObject(parameterIndex, null);
     } else {
-      if (shouldInterpolateParameters()) {
+      if (this.interpolateParameters) {
         setObject(parameterIndex, bytesToHex(x), Types.BINARY);
       } else {
         throw new DatabricksSQLFeatureNotSupportedException(
@@ -367,7 +367,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
     checkIfClosed();
     String databricksType = getDatabricksTypeFromSQLType(targetSqlType);
     if (!Objects.equals(databricksType, NULL)) {
-      if (!shouldInterpolateParameters()
+      if (!interpolateParameters
           && (targetSqlType == Types.DECIMAL || targetSqlType == Types.NUMERIC)
           && (x instanceof String || x instanceof Number)) {
         try {
@@ -643,7 +643,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
         bd = BigDecimal.ZERO;
       }
       long integerDigits = (long) bd.precision() - bd.scale();
-      if (!shouldInterpolateParameters()
+      if (!interpolateParameters
           && (scaleOrLength < -38 || scaleOrLength > 38 || integerDigits > 38)) {
         throw new DatabricksSQLException(
             "Invalid DECIMAL/NUMERIC precision or scale for parameter "
@@ -652,7 +652,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
             DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR.name(),
             DatabricksDriverErrorCode.INPUT_VALIDATION_ERROR);
       }
-      if (shouldInterpolateParameters()
+      if (interpolateParameters
           && bd.signum() != 0
           && integerDigits + scaleOrLength > MAX_INTERPOLATED_DECIMAL_DIGITS) {
         throw new DatabricksSQLException(
@@ -667,7 +667,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
           integerDigits < -(long) scaleOrLength
               ? BigDecimal.ZERO.setScale(scaleOrLength)
               : bd.setScale(scaleOrLength, RoundingMode.HALF_UP);
-      if (!shouldInterpolateParameters() && !isDecimalWithinBounds(bd)) {
+      if (!interpolateParameters && !isDecimalWithinBounds(bd)) {
         throw new DatabricksSQLException(
             "Invalid DECIMAL/NUMERIC precision or scale for parameter "
                 + parameterIndex
@@ -942,21 +942,16 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
 
   private DatabricksResultSet interpolateIfRequiredAndExecute(StatementType statementType)
       throws SQLException {
-    boolean interpolate = shouldInterpolateParameters();
     String interpolatedSql =
-        interpolate
+        this.interpolateParameters
             ? interpolateSQL(sql, this.databricksParameterMetaData.getParameterBindings())
             : sql;
 
     Map<Integer, ImmutableSqlParameter> paramMap =
-        interpolate ? new HashMap<>() : this.databricksParameterMetaData.getParameterBindings();
+        this.interpolateParameters
+            ? new HashMap<>()
+            : this.databricksParameterMetaData.getParameterBindings();
     return executeInternal(interpolatedSql, paramMap, statementType);
-  }
-
-  private boolean shouldInterpolateParameters() {
-    return this.interpolateParameters
-        || (ApcParameterCapabilities.isApcSea(connection.getSession())
-            && !ApcParameterCapabilities.supportsNativeParameters(connection.getSession()));
   }
 
   /**
@@ -969,13 +964,9 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
    */
   private ResultSetMetaData getMetaDataFromDescribeQuery() throws DatabricksSQLException {
     String describeQuerySQL = "DESCRIBE QUERY " + surroundPlaceholdersWithQuotes(sql);
-    // Placeholders are quoted away above, so interpolated statements must not carry bindings.
-    boolean interpolate = shouldInterpolateParameters();
-    DatabricksParameterMetaData describeParameters =
-        interpolate ? new DatabricksParameterMetaData() : databricksParameterMetaData;
     try (DatabricksPreparedStatement preparedStatement =
             new DatabricksPreparedStatement(
-                connection, describeQuerySQL, interpolate, describeParameters);
+                connection, describeQuerySQL, interpolateParameters, databricksParameterMetaData);
         ResultSet metadataResultSet = preparedStatement.executeQuery(); ) {
       ArrayList<String> columnNames = new ArrayList<>();
       ArrayList<String> columnDataTypes = new ArrayList<>();
