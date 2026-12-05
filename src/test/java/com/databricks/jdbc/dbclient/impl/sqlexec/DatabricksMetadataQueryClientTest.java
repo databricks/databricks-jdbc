@@ -19,8 +19,10 @@ import static org.mockito.Mockito.when;
 
 import com.databricks.jdbc.api.impl.DatabricksResultSet;
 import com.databricks.jdbc.api.impl.DatabricksResultSetMetaData;
+import com.databricks.jdbc.api.impl.ImmutableSqlParameter;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
+import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.CommandName;
 import com.databricks.jdbc.common.IDatabricksComputeResource;
 import com.databricks.jdbc.common.MetadataOperationType;
@@ -36,12 +38,14 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -1651,6 +1655,39 @@ public class DatabricksMetadataQueryClientTest {
     assertEquals(GET_PROCEDURES_STATEMENT_ID, actualResult.getStatementId(), description);
     assertEquals(
         1, ((DatabricksResultSetMetaData) actualResult.getMetaData()).getTotalRows(), description);
+  }
+
+  @Test
+  void listProceduresPreservesBindingsForTransportGating() throws SQLException {
+    AllPurposeCluster cluster = new AllPurposeCluster("org", "cluster");
+    when(session.getComputeResource()).thenReturn(cluster);
+    DatabricksMetadataQueryClient metadataClient = new DatabricksMetadataQueryClient(mockClient);
+    String expectedSql =
+        "SELECT routine_catalog, routine_schema, routine_name, comment, specific_name"
+            + " FROM `catalog1`.information_schema.routines"
+            + " WHERE routine_type = 'PROCEDURE'"
+            + " AND routine_schema LIKE ?"
+            + " AND routine_name LIKE ?"
+            + " ORDER BY routine_catalog, routine_schema, routine_name";
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<Integer, ImmutableSqlParameter>> paramsCaptor =
+        ArgumentCaptor.forClass(Map.class);
+    when(mockClient.executeStatement(
+            eq(expectedSql),
+            eq(cluster),
+            paramsCaptor.capture(),
+            eq(StatementType.METADATA),
+            eq(session),
+            any(),
+            eq(MetadataOperationType.GET_PROCEDURES)))
+        .thenReturn(mockedResultSet);
+    when(mockedResultSet.next()).thenReturn(false);
+    doReturn(5).when(mockedMetaData).getColumnCount();
+    when(mockedResultSet.getMetaData()).thenReturn(mockedMetaData);
+
+    metadataClient.listProcedures(session, TEST_CATALOG, TEST_SCHEMA, TEST_PROCEDURE_PATTERN);
+
+    assertEquals(2, paramsCaptor.getValue().size());
   }
 
   // ==================== listProcedureColumns tests ====================

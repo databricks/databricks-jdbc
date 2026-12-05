@@ -236,7 +236,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
         ImmutableSessionInfo.builder()
             .computeResource(computeResource)
             .sessionId(sessionId)
-            .realtimeSession(realtimeSession);
+            .realtimeSession(realtimeSession)
+            .negotiatedProtocolVersion(createSessionResponse.getNegotiatedProtocolVersion());
     SessionVersion initialVersion = createSessionResponse.getSessionVersion();
     if (initialVersion != null && initialVersion.getVersionId() != null) {
       sessionInfo.sessionVersionId(initialVersion.getVersionId());
@@ -550,9 +551,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
         "Executing native parameter batch with {} parameter sets on {}",
         parameterSets.size(),
         computeLogLabel(computeResource));
-    if (!supportsNativeParameterBatching(computeResource)) {
+    if (!supportsNativeParameterBatching(computeResource)
+        && !ApcParameterCapabilities.supportsNativeBatch(session)) {
       throw new DatabricksValidationException(
-          "Native parameter batching is only supported on SQL warehouses");
+          "Native parameter batching requires a SQL warehouse or an APC SEA session negotiated at"
+              + " protocol V10 or later");
     }
     ExecuteStatementRequest request =
         getBatchRequest(
@@ -1048,8 +1051,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
             .setStatement(sql)
             .setDisposition(disposition)
             .setFormat(format)
-            .setResultCompression(compressionCodec)
-            .setParameters(parameterListItems);
+            .setResultCompression(compressionCodec);
+    if (!isApc || ApcParameterCapabilities.supportsNativeParameters(session)) {
+      request.setParameters(parameterListItems);
+    }
     if (isApc) {
       request.setSessionId(session.getSessionId()).setBackendCompute(backendCompute);
     } else if (!realtimeSession) {

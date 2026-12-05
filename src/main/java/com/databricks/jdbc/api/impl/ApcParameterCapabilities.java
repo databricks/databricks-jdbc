@@ -1,0 +1,37 @@
+package com.databricks.jdbc.api.impl;
+
+import com.databricks.jdbc.api.internal.IDatabricksSession;
+import com.databricks.jdbc.common.AllPurposeCluster;
+import com.databricks.jdbc.common.DatabricksClientType;
+
+/** Parameter capabilities negotiated when an APC SEA session is created. */
+public final class ApcParameterCapabilities {
+  public static final long NATIVE_PARAMETERS_VERSION = 42248L;
+  public static final long NATIVE_BATCH_VERSION = 42250L;
+
+  private ApcParameterCapabilities() {}
+
+  public static boolean isApcSea(IDatabricksSession session) {
+    ImmutableSessionInfo info = session == null ? null : session.getSessionInfo();
+    return info != null
+        && info.clientType() == DatabricksClientType.SEA
+        && info.computeResource() instanceof AllPurposeCluster;
+  }
+
+  public static boolean supportsNativeParameters(IDatabricksSession session) {
+    return supportsVersion(session, NATIVE_PARAMETERS_VERSION);
+  }
+
+  public static boolean supportsNativeBatch(IDatabricksSession session) {
+    return session != null
+        && session.getConnectionContext() != null
+        && !session.getConnectionContext().supportManyParameters()
+        && supportsVersion(session, NATIVE_BATCH_VERSION);
+  }
+
+  private static boolean supportsVersion(IDatabricksSession session, long minimum) {
+    ImmutableSessionInfo info = session == null ? null : session.getSessionInfo();
+    Long version = info == null ? null : info.negotiatedProtocolVersion();
+    return isApcSea(session) && version != null && version >= minimum;
+  }
+}

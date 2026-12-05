@@ -7,6 +7,7 @@
 - Support TIME decoding and ResultSetMetaData on Thrift and SEA, including nested TIME values and precision up to nanoseconds.
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
 - All-purpose cluster sessions can now use the SQL Execution API when enabled by the dedicated APC rollout flag; `UseThriftClient=1` keeps Thrift, and `UseThriftClient=0` lets the rollout flag apply even when `TreatMetadataCatalogNameAsPattern=1` is set. Native `ARROW_BATCH` responses support inline single-batch and paginated results, plus external-link results when result download is enabled with `EnableQueryResultDownload`.
+- APC SQL Execution API sessions now honor the negotiated protocol version: native parameters require V8, native parameter batches require V10, and older or missing versions omit native bindings to match Thrift behavior.
 
 ### Updated
 - TIME columns on Thrift and SEA now report `Types.TIME` and return `java.sql.Time` from `getObject()` (use `getObject(column, LocalTime.class)` for exact fractions) instead of raw nanosecond counts on Thrift. Numeric getters on TIME, and `getString()` on complex values with invalid TIME data, now throw. ([#1831](https://github.com/databricks/databricks-jdbc/issues/1831))

@@ -13,6 +13,10 @@ public interface SessionInfo {
 
   IDatabricksComputeResource computeResource();
 
+  /** Set only from the CreateSession response; never serialized into a session identifier. */
+  @Nullable
+  Long negotiatedProtocolVersion();
+
   @Nullable
   Long sessionVersionId();
 
