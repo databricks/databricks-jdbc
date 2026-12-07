@@ -255,11 +255,15 @@ public class DatabricksSdkClient implements IDatabricksClient {
     }
   }
 
-  /** SDK retry rule: only failures before the request reached the server (connect, DNS, route). */
+  /**
+   * SDK retry rule: only failures before the request reached the server (connect, connect timeout,
+   * DNS, route). A read timeout is not one of them.
+   */
   @VisibleForTesting
   static boolean isRequestNotSent(DatabricksError error) {
     for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
       if (cause instanceof ConnectException
+          || cause instanceof org.apache.http.conn.ConnectTimeoutException
           || cause instanceof UnknownHostException
           || cause instanceof NoRouteToHostException
           || cause instanceof PortUnreachableException) {

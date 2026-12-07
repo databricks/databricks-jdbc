@@ -313,6 +313,11 @@ public class DatabricksSdkClientRetryTest {
     assertTrue(
         DatabricksSdkClient.isRequestNotSent(
             new DatabricksError("IO_ERROR", 523, new IOException(new ConnectException("x")))));
+    // A connect timeout (thrown by the SDK's Apache client) is also before the request is sent.
+    assertTrue(
+        DatabricksSdkClient.isRequestNotSent(
+            new DatabricksError(
+                "IO_ERROR", 523, new org.apache.http.conn.ConnectTimeoutException("x"))));
     assertFalse(
         DatabricksSdkClient.isRequestNotSent(
             new DatabricksError("IO_ERROR", 523, new SocketTimeoutException("x"))));
