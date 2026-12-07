@@ -175,7 +175,9 @@ public class DatabricksHttpRetryHandler
    * SEA transport. Returns the wait in seconds before the next attempt and charges it to {@code
    * budget}, or -1 when the request must not be retried.
    *
-   * @param retryInterval the Retry-After value in seconds, or -1 when the response has none
+   * @param retryInterval the Retry-After value in seconds, or -1 when the response has none; a
+   *     value below 1 is treated as 1 so every retry waits at least 1 second and counts against the
+   *     retry timeout
    * @param executionCount the number of times the request has been sent
    */
   public static int nextRetryDelaySeconds(
@@ -199,6 +201,11 @@ public class DatabricksHttpRetryHandler
     if (retryInterval == -1) {
       retryInterval = (int) (calculateExponentialBackoff(executionCount) / 1000);
     }
+
+    // Every retry waits at least 1 second. A Retry-After below 1 (for example 0, or a negative
+    // value passed through by the Thrift response interceptor) would charge nothing to the retry
+    // budget, so a persistent 429/503 could retry forever without ever hitting the timeout.
+    retryInterval = Math.max(retryInterval, 1);
 
     // check if retry timeout has been hit for custom API retriable codes
     if (isInCustomRetriableCodes

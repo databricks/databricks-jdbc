@@ -145,6 +145,30 @@ public class DatabricksSdkClientRetryTest {
   }
 
   @Test
+  void persistent429WithZeroRetryAfterStopsAtRateLimitTimeout() throws Exception {
+    // Retry-After: 0 must still charge the budget (it is treated as 1 s), or the loop never ends.
+    ScriptedTransport transport = new ScriptedTransport(status(429, "0"), status(429, "0"));
+    DatabricksError error =
+        assertThrows(
+            DatabricksError.class,
+            () -> executeStatement(transport, context("RateLimitRetryTimeout", "2")));
+    assertEquals(429, error.getStatusCode());
+    // Two retries of 1 s exhaust the 2 s budget; the third response is returned unretried.
+    assertEquals(3, transport.sent.size());
+  }
+
+  @Test
+  void persistent503WithZeroRetryAfterStopsAtTemporarilyUnavailableTimeout() throws Exception {
+    ScriptedTransport transport = new ScriptedTransport(status(503, "0"), status(503, "0"));
+    DatabricksError error =
+        assertThrows(
+            DatabricksError.class,
+            () -> executeStatement(transport, context("TemporarilyUnavailableRetryTimeout", "2")));
+    assertEquals(503, error.getStatusCode());
+    assertEquals(3, transport.sent.size());
+  }
+
+  @Test
   void temporarilyUnavailableFollowsItsSwitchAndBudget() throws Exception {
     ScriptedTransport retried = new ScriptedTransport(status(503, "0"), ok(STATEMENT_BODY));
     executeStatement(retried, context());
