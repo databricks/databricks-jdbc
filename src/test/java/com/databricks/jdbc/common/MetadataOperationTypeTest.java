@@ -16,20 +16,24 @@ public class MetadataOperationTypeTest {
 
   @ParameterizedTest
   @CsvSource({
-    "GET_CATALOGS, GetCatalogs, true",
-    "GET_SCHEMAS, GetSchemas, true",
-    "GET_TABLES, GetTables, true",
-    "GET_COLUMNS, GetColumns, true",
-    "GET_FUNCTIONS, GetFunctions, true",
-    "GET_PRIMARY_KEYS, GetPrimaryKeys, true",
-    "GET_CROSS_REFERENCE, GetCrossReference, true",
-    "GET_PROCEDURES, GetProcedures, false",
-    "GET_PROCEDURE_COLUMNS, GetProcedureColumns, false"
+    "GET_CATALOGS, GetCatalogs, true, true",
+    "GET_SCHEMAS, GetSchemas, true, true",
+    "GET_TABLES, GetTables, true, true",
+    "GET_COLUMNS, GetColumns, true, true",
+    "GET_FUNCTIONS, GetFunctions, true, true",
+    "GET_PRIMARY_KEYS, GetPrimaryKeys, true, true",
+    "GET_CROSS_REFERENCE, GetCrossReference, true, true",
+    "GET_PROCEDURES, GetProcedures, false, false",
+    "GET_PROCEDURE_COLUMNS, GetProcedureColumns, false, false"
   })
   void testHeaderAndThriftNativeSupport(
-      String enumName, String expectedHeaderValue, boolean thriftNativeSupported) {
+      String enumName,
+      String expectedHeaderValue,
+      boolean thriftNativeSupported,
+      boolean apcNativeMetadata) {
     MetadataOperationType operationType = MetadataOperationType.valueOf(enumName);
     assertEquals(expectedHeaderValue, operationType.getHeaderValue());
     assertEquals(thriftNativeSupported, operationType.isThriftNativeSupported());
+    assertEquals(apcNativeMetadata, operationType.isApcNativeMetadata());
   }
 }

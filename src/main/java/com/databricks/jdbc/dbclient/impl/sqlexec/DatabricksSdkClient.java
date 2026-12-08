@@ -1027,12 +1027,14 @@ public class DatabricksSdkClient implements IDatabricksClient {
         arrowEnabled && connectionContext.isBoundedSeaApiEnabled() && !cloudFetch;
     Format format;
     Disposition disposition;
-    if (isApc && metadataOperationType != null && metadataOperationType.isThriftNativeSupported()) {
+    if (isApc && metadataOperationType != null && metadataOperationType.isApcNativeMetadata()) {
       format = Format.ARROW_STREAM;
       disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (isApc) {
+      // APC requires INLINE_OR_EXTERNAL_LINKS; the result-download opt-out is carried by the
+      // can_cloud_download=false session config set at session creation.
       format = Format.ARROW_BATCH;
-      disposition = cloudFetch ? Disposition.INLINE_OR_EXTERNAL_LINKS : Disposition.INLINE;
+      disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (cloudFetch) {
       format = Format.ARROW_STREAM;
       disposition =

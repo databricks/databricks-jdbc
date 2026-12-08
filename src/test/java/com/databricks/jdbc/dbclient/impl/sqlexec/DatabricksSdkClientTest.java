@@ -602,10 +602,10 @@ public class DatabricksSdkClientTest {
     assertEquals("UTC", sessionConfigs.path("timezone").asText());
   }
 
-  @ParameterizedTest(name = "cloudFetch={0}, disposition={1}")
-  @CsvSource({"true, INLINE_OR_EXTERNAL_LINKS", "false, INLINE"})
-  public void testApcExecuteStatementUsesNativeArrowBatchRequest(
-      boolean cloudFetchEnabled, String expectedDisposition) throws Exception {
+  @ParameterizedTest(name = "cloudFetch={0}")
+  @ValueSource(booleans = {true, false})
+  public void testApcExecuteStatementUsesNativeArrowBatchRequest(boolean cloudFetchEnabled)
+      throws Exception {
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
@@ -642,21 +642,54 @@ public class DatabricksSdkClientTest {
     assertEquals(SESSION_ID, body.path("session_id").asText());
     assertEquals("SELECT 1", body.path("statement").asText());
     assertEquals("ARROW_BATCH", body.path("format").asText());
-    assertEquals(expectedDisposition, body.path("disposition").asText());
+    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
     assertEquals("NONE", body.path("result_compression").asText());
     assertEquals("CONTINUE", body.path("on_wait_timeout").asText());
     JsonNode waitTimeout = body.get("wait_timeout");
     assertTrue(waitTimeout == null || waitTimeout.isNull() || "0s".equals(waitTimeout.asText()));
   }
 
-  @ParameterizedTest(name = "cloudFetch={0}, disposition={1}")
-  @CsvSource({"true, INLINE_OR_EXTERNAL_LINKS", "false, INLINE_OR_EXTERNAL_LINKS"})
-  public void testApcNativeMetadataUsesArrowStreamWithConfiguredDisposition(
-      boolean cloudFetchEnabled, String expectedDisposition) throws Exception {
+  private static Stream<Arguments> apcNativeMetadataCases() {
+    Stream.Builder<Arguments> cases = Stream.builder();
+    for (MetadataOperationType operationType :
+        EnumSet.of(
+            MetadataOperationType.GET_CATALOGS,
+            MetadataOperationType.GET_SCHEMAS,
+            MetadataOperationType.GET_TABLES,
+            MetadataOperationType.GET_COLUMNS,
+            MetadataOperationType.GET_FUNCTIONS,
+            MetadataOperationType.GET_PRIMARY_KEYS,
+            MetadataOperationType.GET_CROSS_REFERENCE)) {
+      for (boolean cloudFetch : new boolean[] {true, false}) {
+        for (boolean seaSync : new boolean[] {true, false}) {
+          for (boolean thriftNative : new boolean[] {true, false}) {
+            cases.add(Arguments.of(operationType, cloudFetch, seaSync, thriftNative));
+          }
+        }
+      }
+    }
+    return cases.build();
+  }
+
+  @ParameterizedTest(name = "op={0}, cloudFetch={1}, seaSync={2}, thriftNative={3}")
+  @MethodSource("apcNativeMetadataCases")
+  public void testApcNativeMetadataUsesArrowStreamWithInlineOrExternalLinks(
+      MetadataOperationType operationType,
+      boolean cloudFetchEnabled,
+      boolean seaSyncEnabled,
+      boolean thriftNativeEnabled)
+      throws Exception {
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
-            APC_JDBC_URL + "EnableQueryResultDownload=" + (cloudFetchEnabled ? "1" : "0") + ";",
+            APC_JDBC_URL
+                + "EnableQueryResultDownload="
+                + (cloudFetchEnabled ? "1" : "0")
+                + ";EnableSeaSyncMetadata="
+                + (seaSyncEnabled ? "1" : "0")
+                + ";EnableThriftNativeMetadata="
+                + (thriftNativeEnabled ? "1" : "0")
+                + ";",
             new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
@@ -677,27 +710,59 @@ public class DatabricksSdkClientTest {
         StatementType.METADATA,
         session,
         null,
-        MetadataOperationType.GET_TABLES);
+        operationType);
 
     ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
-    JsonNode body = new ObjectMapper().readTree(transportCaptor.getValue().getBodyString());
+    Request transportRequest = transportCaptor.getValue();
+    JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
     assertEquals("ARROW_STREAM", body.path("format").asText());
-    assertEquals(expectedDisposition, body.path("disposition").asText());
-    assertEquals("LZ4_FRAME", body.path("result_compression").asText());
+    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
+    Map<String, String> headers = transportRequest.getHeaders();
+    assertEquals(
+        operationType.getHeaderValue(), headers.get("X-Databricks-Metadata-Operation-Type"));
+    assertEquals(
+        seaSyncEnabled ? "true" : null, headers.get("x-databricks-sea-can-run-fully-sync"));
+    assertEquals(
+        thriftNativeEnabled ? "true" : null,
+        headers.get("X-Databricks-Require-Thrift-Native-Metadata"));
   }
 
-  @ParameterizedTest(name = "metadataOperationType={0}")
-  @NullSource
-  @EnumSource(
-      value = MetadataOperationType.class,
-      names = {"GET_PROCEDURES", "GET_PROCEDURE_COLUMNS"})
-  public void testApcSqlBasedMetadataUsesArrowBatch(MetadataOperationType metadataOperationType)
-      throws Exception {
+  private static Stream<Arguments> apcMetadataFormatCases() {
+    Stream.Builder<Arguments> cases = Stream.builder();
+    List<MetadataOperationType> operationTypes = new ArrayList<>();
+    operationTypes.add(null);
+    operationTypes.addAll(EnumSet.allOf(MetadataOperationType.class));
+    for (MetadataOperationType operationType : operationTypes) {
+      for (boolean cloudFetch : new boolean[] {true, false}) {
+        cases.add(Arguments.of(operationType, cloudFetch));
+      }
+    }
+    return cases.build();
+  }
+
+  @ParameterizedTest(name = "metadataOperationType={0}, cloudFetch={1}")
+  @MethodSource("apcMetadataFormatCases")
+  public void testApcMetadataRequestedFormatForEveryOperationType(
+      MetadataOperationType metadataOperationType, boolean cloudFetchEnabled) throws Exception {
+    // Explicit expectation independent of the enum flags: the server rejects APC metadata
+    // requests whose format does not match native (ARROW_STREAM) vs SQL-based (ARROW_BATCH).
+    boolean expectNative =
+        metadataOperationType != null
+            && EnumSet.of(
+                    MetadataOperationType.GET_CATALOGS,
+                    MetadataOperationType.GET_SCHEMAS,
+                    MetadataOperationType.GET_TABLES,
+                    MetadataOperationType.GET_COLUMNS,
+                    MetadataOperationType.GET_FUNCTIONS,
+                    MetadataOperationType.GET_PRIMARY_KEYS,
+                    MetadataOperationType.GET_CROSS_REFERENCE)
+                .contains(metadataOperationType);
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
-            APC_JDBC_URL + "EnableQueryResultDownload=1;", new Properties());
+            APC_JDBC_URL + "EnableQueryResultDownload=" + (cloudFetchEnabled ? "1" : "0") + ";",
+            new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
     IDatabricksSession session = mock(IDatabricksSession.class);
@@ -722,9 +787,9 @@ public class DatabricksSdkClientTest {
     ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
     JsonNode body = new ObjectMapper().readTree(transportCaptor.getValue().getBodyString());
-    assertEquals("ARROW_BATCH", body.path("format").asText());
+    assertEquals(expectNative ? "ARROW_STREAM" : "ARROW_BATCH", body.path("format").asText());
     assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
-    assertEquals("NONE", body.path("result_compression").asText());
+    assertEquals(expectNative ? "LZ4_FRAME" : "NONE", body.path("result_compression").asText());
   }
 
   @Test

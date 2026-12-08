@@ -41,6 +41,7 @@ import java.io.*;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
+import net.jpountz.lz4.LZ4FrameOutputStream;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.Float8Vector;
@@ -1088,7 +1089,7 @@ public class ArrowResultTest {
   }
 
   @Test
-  public void testApcInlineContinuationUsesSeaInlineProvider() throws Exception {
+  public void testApcInlineContinuationUsesPagedArrowChunkProvider() throws Exception {
     Properties props = new Properties();
     props.setProperty("UseBoundedSeaApi", "0");
     props.setProperty("EnableQueryResultDownload", "0");
@@ -1099,7 +1100,7 @@ public class ArrowResultTest {
   }
 
   @Test
-  public void testBoundedSeaApiInlineContinuationUsesSeaInlineProvider() throws Exception {
+  public void testBoundedSeaApiInlineContinuationUsesPagedArrowChunkProvider() throws Exception {
     Properties props = new Properties();
     props.setProperty("UseBoundedSeaApi", "1");
     props.setProperty("EnableQueryResultDownload", "0");
@@ -1144,6 +1145,41 @@ public class ArrowResultTest {
       rowCount++;
     }
     assertEquals(rowsInChunk * 2, rowCount);
+    assertDoesNotThrow(result::close);
+  }
+
+  @Test
+  public void testApcInlineContinuationEndsOnChunklessEmptyPage() throws Exception {
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "0");
+    props.setProperty("EnableQueryResultDownload", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
+    DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
+
+    ResultManifest resultManifest =
+        new ResultManifest()
+            .setResultCompression(CompressionCodec.NONE)
+            .setSchema(new ResultSchema().setColumns(new ArrayList<>()).setColumnCount(0L));
+    ResultData initialResultData = new ResultData();
+    initialResultData.setAttachment(createInlineArrowAttachment());
+    initialResultData.setRowCount(rowsInChunk);
+    initialResultData.setRowOffset(0L);
+    initialResultData.setNextChunkIndex(1L);
+    // Zero-row continuation: proto3 JSON omits the attachment, row_count and next_chunk_index.
+    when(mockedSdkClient.getResultChunksData(STATEMENT_ID, 1L, rowsInChunk))
+        .thenReturn(new ResultData());
+
+    ArrowResult result =
+        new ArrowResult(
+            resultManifest, initialResultData, STATEMENT_ID, localSession, mockHttpClient);
+
+    assertInstanceOf(PagedArrowChunkProvider.class, result.getChunkProvider());
+    long rowCount = 0;
+    while (result.next()) {
+      rowCount++;
+    }
+    assertEquals(rowsInChunk, rowCount);
     assertDoesNotThrow(result::close);
   }
 
@@ -1227,6 +1263,55 @@ public class ArrowResultTest {
       assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), beforeFirstRow.getSQLState());
       assertEquals(
           DatabricksDriverErrorCode.INVALID_STATE.getCode(), beforeFirstRow.getErrorCode());
+      TemporalArrowTestData.assertRows(result);
+    } finally {
+      result.close();
+    }
+  }
+
+  @Test
+  public void testInlineAttachmentDecodedWithManifestLz4Codec() throws Exception {
+    // The response manifest, not the request, reports the codec the server actually used.
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(JDBC_URL, props);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    List<ColumnInfo> columns =
+        Arrays.asList(
+            new ColumnInfo()
+                .setPosition(0L)
+                .setName("d")
+                .setTypeName(ColumnInfoTypeName.DATE)
+                .setTypeText("DATE"),
+            new ColumnInfo()
+                .setPosition(1L)
+                .setName("ts")
+                .setTypeName(ColumnInfoTypeName.TIMESTAMP)
+                .setTypeText("TIMESTAMP"),
+            new ColumnInfo().setPosition(2L).setName("ntz").setTypeText("TIMESTAMP_NTZ"),
+            new ColumnInfo()
+                .setPosition(3L)
+                .setName("i")
+                .setTypeName(ColumnInfoTypeName.INT)
+                .setTypeText("INT"));
+    ResultManifest resultManifest =
+        new ResultManifest()
+            .setTotalChunkCount(1L)
+            .setTotalRowCount(2L)
+            .setResultCompression(CompressionCodec.LZ4_FRAME)
+            .setSchema(new ResultSchema().setColumns(columns).setColumnCount(4L));
+    ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+    try (LZ4FrameOutputStream lz4 = new LZ4FrameOutputStream(compressed)) {
+      lz4.write(TemporalArrowTestData.create());
+    }
+    ResultData resultData = new ResultData();
+    resultData.setAttachment(compressed.toByteArray());
+
+    ArrowResult result =
+        new ArrowResult(resultManifest, resultData, STATEMENT_ID, session, mockHttpClient);
+    try {
+      assertInstanceOf(InlineChunkProvider.class, result.getChunkProvider());
       TemporalArrowTestData.assertRows(result);
     } finally {
       result.close();
