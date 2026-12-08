@@ -23,7 +23,10 @@ final class ArrowStreamPageDecoder implements PageDecoder {
     if (attachment == null || attachment.length == 0) {
       // Proto3 JSON omits empty attachments and zero counts, so a zero-row page (final or a
       // continuation after next_chunk_index) may arrive with neither attachment nor row_count.
-      if (page.getRowCount() == null || page.getRowCount() == 0L) {
+      // A page carrying external links has rows elsewhere; never treat it as empty.
+      boolean hasExternalLinks =
+          page.getExternalLinks() != null && !page.getExternalLinks().isEmpty();
+      if (!hasExternalLinks && (page.getRowCount() == null || page.getRowCount() == 0L)) {
         ArrowResultChunk emptyChunk =
             ArrowResultChunk.builder().withChunkStatus(ChunkStatus.DOWNLOAD_SUCCEEDED).build();
         emptyChunk.setArrowData(
