@@ -1184,6 +1184,42 @@ public class ArrowResultTest {
   }
 
   @Test
+  public void testApcChunklessFirstPageWithContinuationUsesPagedArrowChunkProvider()
+      throws Exception {
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "0");
+    props.setProperty("EnableQueryResultDownload", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
+    DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
+
+    ResultManifest resultManifest =
+        new ResultManifest()
+            .setResultCompression(CompressionCodec.NONE)
+            .setSchema(new ResultSchema().setColumns(new ArrayList<>()).setColumnCount(0L));
+    // Zero-row first page: proto3 JSON omits the attachment and row_count, keeps next_chunk_index.
+    ResultData initialResultData = new ResultData();
+    initialResultData.setNextChunkIndex(1L);
+    ResultData nextResultData = new ResultData();
+    nextResultData.setAttachment(createInlineArrowAttachment());
+    nextResultData.setRowCount(rowsInChunk);
+    nextResultData.setRowOffset(0L);
+    when(mockedSdkClient.getResultChunksData(STATEMENT_ID, 1L, 0L)).thenReturn(nextResultData);
+
+    ArrowResult result =
+        new ArrowResult(
+            resultManifest, initialResultData, STATEMENT_ID, localSession, mockHttpClient);
+
+    assertInstanceOf(PagedArrowChunkProvider.class, result.getChunkProvider());
+    long rowCount = 0;
+    while (result.next()) {
+      rowCount++;
+    }
+    assertEquals(rowsInChunk, rowCount);
+    assertDoesNotThrow(result::close);
+  }
+
+  @Test
   public void testNonApcInlineContinuationPreservesInlineProvider() throws Exception {
     Properties props = new Properties();
     props.setProperty("UseBoundedSeaApi", "0");

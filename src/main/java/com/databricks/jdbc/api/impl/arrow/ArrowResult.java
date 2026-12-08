@@ -92,7 +92,7 @@ public class ArrowResult implements IExecutionResult {
                   : new PagedArrowChunkProvider(
                       resultData, statementId, session, new ArrowBatchPageDecoder(resultManifest));
         }
-      } else if (resultData.getAttachment() != null
+      } else if ((resultData.getAttachment() != null || isChunklessInlineContinuation(resultData))
           && (connectionContext.isBoundedSeaApiEnabled()
               || connectionContext.isAllPurposeCluster())) {
         LOGGER.debug(
@@ -121,6 +121,16 @@ public class ArrowResult implements IExecutionResult {
 
   private static boolean hasExternalLinks(ResultData resultData) {
     return resultData.getExternalLinks() != null && !resultData.getExternalLinks().isEmpty();
+  }
+
+  /**
+   * A zero-row inline page whose attachment was omitted by proto3 JSON but which still points to a
+   * continuation page; it must be paged rather than treated as an exhausted link stream.
+   */
+  private static boolean isChunklessInlineContinuation(ResultData resultData) {
+    return resultData.getAttachment() == null
+        && !hasExternalLinks(resultData)
+        && resultData.getNextChunkIndex() != null;
   }
 
   private static boolean isEmptyArrowBatchResult(ResultData resultData) {
