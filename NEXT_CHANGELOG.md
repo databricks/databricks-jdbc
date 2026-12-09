@@ -36,6 +36,7 @@
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
+- `RateLimitRetry`, `RateLimitRetryTimeout`, `TemporarilyUnavailableRetry`, `TemporarilyUnavailableRetryTimeout`, `ApiRetriableHttpCodes` and `ApiRetryTimeout` now apply to SQL Execution API (`UseThriftClient=0`) session and statement requests, using the same retry rules as Thrift. Shared retry handling now waits at least one second for `Retry-After` values of zero or less and charges it against the timeout; built-in SDK retries on HTTP errors are removed, while pre-send connection failures still retry.
 - `getConnectionId()` for Thrift sessions on SQL warehouses now returns a Thrift (`t|...`) connection ID instead of a SQL Execution API (`s|...`) ID, so `Driver.closeConnection` closes the session through the Thrift client that created it.
 
 ---

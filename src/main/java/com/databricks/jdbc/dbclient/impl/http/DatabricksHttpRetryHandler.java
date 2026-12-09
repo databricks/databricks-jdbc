@@ -10,6 +10,7 @@ import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.apache.http.HttpResponse;
 import org.apache.http.HttpResponseInterceptor;
 import org.apache.http.HttpStatus;
@@ -62,14 +63,14 @@ public class DatabricksHttpRetryHandler
    *     </ul>
    *     <p>This method adheres to the contract specified by its parent interface or class. It's
    *     designed to be called as part of the HTTP response handling pipeline.
-   * @see #isStatusCodeRetryable(int)
+   * @see #isStatusCodeRetryable(IDatabricksConnectionContext, int)
    * @see #initializeRetryAccumulatedTimeIfNotExist(HttpContext)
    * @see DatabricksRetryHandlerException
    */
   @Override
   public void process(HttpResponse httpResponse, HttpContext httpContext) throws IOException {
     int statusCode = httpResponse.getStatusLine().getStatusCode();
-    if (!isStatusCodeRetryable(statusCode)) {
+    if (!isStatusCodeRetryable(connectionContext, statusCode)) {
       // If the status code is not retryable, then no processing is needed for retry
       return;
     }
@@ -121,7 +122,7 @@ public class DatabricksHttpRetryHandler
    *     </ul>
    *     If all checks pass, the method updates retry counters, calculates a delay, and sleeps for
    *     the calculated duration before allowing a retry.
-   * @see #isStatusCodeRetryable(int)
+   * @see #nextRetryDelaySeconds
    * @see #isRequestMethodRetryable(String)
    * @see #calculateDelayInMillis(int, int, int)
    * @see #doSleepForDelay(long)
@@ -130,24 +131,70 @@ public class DatabricksHttpRetryHandler
   public boolean retryRequest(IOException exception, int executionCount, HttpContext context) {
     // check if retrying this status code is supported
     int statusCode = getErrorCodeFromException(exception);
-    if (!isStatusCodeRetryable(statusCode)) {
+    if (!isStatusCodeRetryable(connectionContext, statusCode)) {
       return false;
     }
 
-    // check if retry interval is valid for 503 and 429
-    int retryInterval = (int) context.getAttribute(RETRY_INTERVAL_KEY);
+    RetryBudget budget = new RetryBudget();
+    budget.tempUnavailableSeconds =
+        getAccumulatedTime(context, TEMP_UNAVAILABLE_ACCUMULATED_TIME_KEY);
+    budget.rateLimitSeconds = getAccumulatedTime(context, RATE_LIMIT_ACCUMULATED_TIME_KEY);
+    budget.apiCodesSeconds = getAccumulatedTime(context, API_CODES_ACCUMULATED_TIME_KEY);
+    int retryInterval =
+        nextRetryDelaySeconds(
+            connectionContext,
+            statusCode,
+            (int) context.getAttribute(RETRY_INTERVAL_KEY),
+            executionCount,
+            () -> ((HttpClientContext) context).getRequest().getRequestLine().getMethod(),
+            budget,
+            exception.getMessage());
+    if (retryInterval < 0) {
+      return false;
+    }
+    context.setAttribute(TEMP_UNAVAILABLE_ACCUMULATED_TIME_KEY, budget.tempUnavailableSeconds);
+    context.setAttribute(RATE_LIMIT_ACCUMULATED_TIME_KEY, budget.rateLimitSeconds);
+    context.setAttribute(API_CODES_ACCUMULATED_TIME_KEY, budget.apiCodesSeconds);
 
+    // calculate the delay and sleep for that duration
+    long delayMillis = 1000L * retryInterval;
+    doSleepForDelay(delayMillis);
+
+    return true;
+  }
+
+  /** Seconds already waited, per code class, by the retries of one request. */
+  public static final class RetryBudget {
+    long tempUnavailableSeconds;
+    long rateLimitSeconds;
+    long apiCodesSeconds;
+  }
+
+  /**
+   * The driver's rule for retrying a retryable status code, shared by the Thrift handler and the
+   * SEA transport. Returns the wait in seconds before the next attempt and charges it to {@code
+   * budget}, or -1 when the request must not be retried.
+   *
+   * @param retryInterval the Retry-After value in seconds, or -1 when the response has none; a
+   *     value below 1 is treated as 1 so every retry waits at least 1 second and counts against the
+   *     retry timeout
+   * @param executionCount the number of times the request has been sent
+   */
+  public static int nextRetryDelaySeconds(
+      IDatabricksConnectionContext connectionContext,
+      int statusCode,
+      int retryInterval,
+      int executionCount,
+      Supplier<String> requestMethod,
+      RetryBudget budget,
+      String errorMessage) {
     Set<Integer> apiRetriableCodes = connectionContext.getApiRetriableHttpCodes();
     boolean isInCustomRetriableCodes = apiRetriableCodes.contains(statusCode);
     if (retryInterval == -1 && !isInCustomRetriableCodes) {
       // This case arises when the server does not send the retryAfter header
       // and the status code is not in the custom retriable codes list
-      LOGGER.warn(
-          "Invalid retry interval in the context "
-              + context
-              + " for the error: "
-              + exception.getMessage());
-      return false;
+      LOGGER.warn("No Retry-After header for the error: " + errorMessage);
+      return -1;
     }
 
     // If no retry-after header (retryInterval == -1), calculate delay using exponential backoff
@@ -155,73 +202,61 @@ public class DatabricksHttpRetryHandler
       retryInterval = (int) (calculateExponentialBackoff(executionCount) / 1000);
     }
 
-    long tempUnavailableAccumulatedTime =
-        getAccumulatedTime(context, TEMP_UNAVAILABLE_ACCUMULATED_TIME_KEY);
-    long rateLimitAccumulatedTime = getAccumulatedTime(context, RATE_LIMIT_ACCUMULATED_TIME_KEY);
-    long apiCodesAccumulatedTime = getAccumulatedTime(context, API_CODES_ACCUMULATED_TIME_KEY);
+    // Every retry waits at least 1 second. A Retry-After below 1 (for example 0, or a negative
+    // value passed through by the Thrift response interceptor) would charge nothing to the retry
+    // budget, so a persistent 429/503 could retry forever without ever hitting the timeout.
+    retryInterval = Math.max(retryInterval, 1);
 
     // check if retry timeout has been hit for custom API retriable codes
     if (isInCustomRetriableCodes
-        && apiCodesAccumulatedTime + retryInterval > connectionContext.getApiRetryTimeout()) {
+        && budget.apiCodesSeconds + retryInterval > connectionContext.getApiRetryTimeout()) {
       LOGGER.warn(
           "ApiRetry timeout "
               + connectionContext.getApiRetryTimeout()
               + " has been hit for the error: "
-              + exception.getMessage());
-      return false;
+              + errorMessage);
+      return -1;
     }
 
     // check if retry timeout has been hit for error code 503
     if (!isInCustomRetriableCodes
         && statusCode == HttpStatus.SC_SERVICE_UNAVAILABLE
-        && tempUnavailableAccumulatedTime + retryInterval
+        && budget.tempUnavailableSeconds + retryInterval
             > connectionContext.getTemporarilyUnavailableRetryTimeout()) {
       LOGGER.warn(
           "TemporarilyUnavailableRetry timeout "
               + connectionContext.getTemporarilyUnavailableRetryTimeout()
               + " has been hit for the error: "
-              + exception.getMessage());
-      return false;
+              + errorMessage);
+      return -1;
     }
 
     // check if retry timeout has been hit for error code 429
     if (!isInCustomRetriableCodes
         && statusCode == HttpStatus.SC_TOO_MANY_REQUESTS
-        && rateLimitAccumulatedTime + retryInterval
-            > connectionContext.getRateLimitRetryTimeout()) {
+        && budget.rateLimitSeconds + retryInterval > connectionContext.getRateLimitRetryTimeout()) {
       LOGGER.warn(
           "RateLimitRetry timeout "
               + connectionContext.getRateLimitRetryTimeout()
               + " has been hit for the error: "
-              + exception.getMessage());
-      return false;
+              + errorMessage);
+      return -1;
     }
 
     // check if request method is retryable
-    boolean isRequestMethodRetryable =
-        isRequestMethodRetryable(
-            ((HttpClientContext) context).getRequest().getRequestLine().getMethod());
-    if (!isRequestMethodRetryable) {
-      return false;
+    if (!isRequestMethodRetryable(requestMethod.get())) {
+      return -1;
     }
 
-    // if the control has reached here, then we can retry the request
-    // update the accumulated time in context
+    // the request can be retried: charge the wait to its code class
     if (isInCustomRetriableCodes) {
-      context.setAttribute(API_CODES_ACCUMULATED_TIME_KEY, apiCodesAccumulatedTime + retryInterval);
+      budget.apiCodesSeconds += retryInterval;
     } else if (statusCode == HttpStatus.SC_SERVICE_UNAVAILABLE) {
-      context.setAttribute(
-          TEMP_UNAVAILABLE_ACCUMULATED_TIME_KEY, tempUnavailableAccumulatedTime + retryInterval);
+      budget.tempUnavailableSeconds += retryInterval;
     } else if (statusCode == HttpStatus.SC_TOO_MANY_REQUESTS) {
-      context.setAttribute(
-          RATE_LIMIT_ACCUMULATED_TIME_KEY, rateLimitAccumulatedTime + retryInterval);
+      budget.rateLimitSeconds += retryInterval;
     }
-
-    // calculate the delay and sleep for that duration
-    long delayMillis = 1000L * retryInterval;
-    doSleepForDelay(delayMillis);
-
-    return true;
+    return retryInterval;
   }
 
   @VisibleForTesting
@@ -283,7 +318,8 @@ public class DatabricksHttpRetryHandler
   }
 
   /** Check if the request is retryable based on the status code and any connection preferences. */
-  private boolean isStatusCodeRetryable(int statusCode) {
+  public static boolean isStatusCodeRetryable(
+      IDatabricksConnectionContext connectionContext, int statusCode) {
     Set<Integer> apiRetriableCodes = connectionContext.getApiRetriableHttpCodes();
     if (apiRetriableCodes.contains(statusCode)) {
       return true;

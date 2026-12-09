@@ -26,6 +26,7 @@ import com.databricks.jdbc.dbclient.impl.common.ClientConfigurator;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.common.TimeoutHandler;
 import com.databricks.jdbc.dbclient.impl.common.TracingUtil;
+import com.databricks.jdbc.dbclient.impl.http.DatabricksHttpRetryHandler;
 import com.databricks.jdbc.exception.*;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
@@ -52,12 +53,20 @@ import com.databricks.sdk.core.http.Request;
 import com.databricks.sdk.core.http.Response;
 import com.databricks.sdk.service.sql.*;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.MapMaker;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.math.BigDecimal;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.PortUnreachableException;
+import java.net.URI;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLHandshakeException;
@@ -118,7 +127,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
     return buildApiClient(
         clientConfigurator.getDatabricksConfig(),
         customerUserAgentSegment,
-        connectionContext.isSeaResponseCompressionEnabled());
+        connectionContext.isSeaResponseCompressionEnabled(),
+        connectionContext);
   }
 
   @VisibleForTesting
@@ -126,8 +136,36 @@ public class DatabricksSdkClient implements IDatabricksClient {
       DatabricksConfig config,
       String customerUserAgentSegment,
       boolean responseCompressionEnabled) {
+    return buildApiClient(config, customerUserAgentSegment, responseCompressionEnabled, null);
+  }
+
+  /**
+   * Builds the SEA API client. Status-code retries follow the driver's retry properties ({@code
+   * RateLimitRetry*}, {@code TemporarilyUnavailableRetry*}, {@code ApiRetriable*}) through {@link
+   * DatabricksHttpRetryHandler}'s rules; the SDK only retries requests that were never sent. A null
+   * {@code retryContext} disables the driver's status-code retries.
+   */
+  @VisibleForTesting
+  static ApiClient buildApiClient(
+      DatabricksConfig config,
+      String customerUserAgentSegment,
+      boolean responseCompressionEnabled,
+      IDatabricksConnectionContext retryContext) {
+    return buildApiClient(
+        config, customerUserAgentSegment, responseCompressionEnabled, retryContext, Thread::sleep);
+  }
+
+  @VisibleForTesting
+  static ApiClient buildApiClient(
+      DatabricksConfig config,
+      String customerUserAgentSegment,
+      boolean responseCompressionEnabled,
+      IDatabricksConnectionContext retryContext,
+      RetrySleeper sleeper) {
     HttpClient transport = config.getHttpClient();
     HttpClient delegate = transport;
+    // Weak identity keys survive the SDK's URL mutations without retaining failed requests.
+    Map<Request, DriverRetryState> retryStates = new MapMaker().weakKeys().makeMap();
     // Always wrap the transport so CreateSession response headers can determine follow-up routing.
     transport =
         request -> {
@@ -142,7 +180,12 @@ public class DatabricksSdkClient implements IDatabricksClient {
           if (!responseCompressionEnabled) {
             request.withHeader("Accept-Encoding", "identity");
           }
-          Response response = delegate.execute(request);
+          DriverRetryState retryState =
+              retryStates.computeIfAbsent(request, ignored -> new DriverRetryState());
+          Response response =
+              executeWithDriverRetries(
+                  delegate, request, retryContext, retryState, config::authenticate, sleeper);
+          retryStates.remove(request);
           if (request instanceof CreateSessionHttpRequest) {
             String header = response.getFirstHeader(REALTIME_SESSION_HEADER);
             ((CreateSessionHttpRequest) request).realtimeSession =
@@ -150,7 +193,118 @@ public class DatabricksSdkClient implements IDatabricksClient {
           }
           return response;
         };
-    return new ApiClient.Builder().withDatabricksConfig(config).withHttpClient(transport).build();
+    return new ApiClient.Builder()
+        .withDatabricksConfig(config)
+        .withHttpClient(transport)
+        .withRetryStrategyPicker(
+            request -> {
+              // The SDK selects once per logical call, not again for its connection retries.
+              retryStates.put(request, new DriverRetryState());
+              return DatabricksSdkClient::isRequestNotSent;
+            })
+        .build();
+  }
+
+  private static final class DriverRetryState {
+    final DatabricksHttpRetryHandler.RetryBudget budget =
+        new DatabricksHttpRetryHandler.RetryBudget();
+    int executionCount = 1;
+  }
+
+  /** Waits before a driver-level retry. Tests inject a no-op so they do not sleep for real. */
+  @FunctionalInterface
+  interface RetrySleeper {
+    void sleep(long millis) throws InterruptedException;
+  }
+
+  /** Sends {@code request}, retrying retryable status codes as the Thrift client does. */
+  private static Response executeWithDriverRetries(
+      HttpClient delegate,
+      Request request,
+      IDatabricksConnectionContext retryContext,
+      DriverRetryState retryState,
+      Supplier<Map<String, String>> authenticate,
+      RetrySleeper sleeper)
+      throws IOException {
+    for (; ; retryState.executionCount++) {
+      Response response = delegate.execute(request);
+      int statusCode = response.getStatusCode();
+      if (retryContext == null
+          || request.isBodyStreaming()
+          || !DatabricksHttpRetryHandler.isStatusCodeRetryable(retryContext, statusCode)) {
+        return response;
+      }
+      int delaySeconds =
+          DatabricksHttpRetryHandler.nextRetryDelaySeconds(
+              retryContext,
+              statusCode,
+              retryAfterSeconds(response),
+              retryState.executionCount,
+              request::getMethod,
+              retryState.budget,
+              retryRequestDescription(request, statusCode));
+      if (delaySeconds < 0) {
+        return response;
+      }
+      LOGGER.debug(
+          "Retrying {} after HTTP {} in {}s (attempt {})",
+          request.getMethod(),
+          statusCode,
+          delaySeconds,
+          retryState.executionCount + 1);
+      if (response.getBody() != null) {
+        response.getBody().close();
+      }
+      try {
+        sleeper.sleep(1000L * delaySeconds);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new InterruptedIOException("Interrupted while waiting to retry the request");
+      }
+      // Tokens can expire during a long wait: re-authenticate before each resend, as the SDK does.
+      request.withHeaders(authenticate.get());
+    }
+  }
+
+  @VisibleForTesting
+  static String retryRequestDescription(Request request, int statusCode) {
+    String path = URI.create(request.getUrl()).getRawPath();
+    if (path == null || path.isEmpty()) {
+      path = "/";
+    }
+    return "HTTP " + statusCode + " " + request.getMethod() + " " + path;
+  }
+
+  /** The Retry-After value in whole seconds, or -1 when it is absent or not a number of seconds. */
+  private static int retryAfterSeconds(Response response) {
+    String value = response.getFirstHeader("Retry-After");
+    if (value == null) {
+      return -1;
+    }
+    try {
+      int seconds = Integer.parseInt(value.trim());
+      return seconds >= 0 ? seconds : -1;
+    } catch (NumberFormatException e) {
+      return -1;
+    }
+  }
+
+  /**
+   * SDK retry rule: only failures before the request reached the server (connect, connect timeout,
+   * DNS, route). A read timeout is not one of them.
+   */
+  @VisibleForTesting
+  static boolean isRequestNotSent(DatabricksError error) {
+    for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+      if (cause instanceof ConnectException
+          || cause instanceof org.apache.http.conn.ConnectTimeoutException
+          || cause instanceof UnknownHostException
+          || cause instanceof NoRouteToHostException
+          || cause instanceof PortUnreachableException) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override
