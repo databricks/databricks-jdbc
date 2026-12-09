@@ -9,9 +9,11 @@ import com.databricks.jdbc.common.Warehouse;
 import com.databricks.jdbc.exception.DatabricksRateLimitException;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementResponse;
 import com.databricks.sdk.core.ApiClient;
+import com.databricks.sdk.core.CredentialsProvider;
 import com.databricks.sdk.core.DatabricksConfig;
 import com.databricks.sdk.core.DatabricksError;
 import com.databricks.sdk.core.DatabricksException;
+import com.databricks.sdk.core.HeaderFactory;
 import com.databricks.sdk.core.http.HttpClient;
 import com.databricks.sdk.core.http.Request;
 import com.databricks.sdk.core.http.Response;
@@ -22,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -35,11 +38,14 @@ public class DatabricksSdkClientRetryTest {
   private static final String SESSION_BODY = "{\"session_id\":\"session_id\"}";
   private static final String STATEMENT_BODY =
       "{\"statement_id\":\"s1\",\"status\":{\"state\":\"SUCCEEDED\"}}";
+  private static final DatabricksSdkClient.RetrySleeper NO_SLEEP = millis -> {};
 
   /** Stub transport that returns the scripted responses in order and records each request. */
   private static final class ScriptedTransport implements HttpClient {
     private final List<Object> script;
     final List<Request> sent = new ArrayList<>();
+    // Authorization header as it was when each request was sent (the Request object is reused).
+    final List<String> authorizations = new ArrayList<>();
 
     ScriptedTransport(Object... script) {
       this.script = new ArrayList<>(List.of(script));
@@ -51,6 +57,7 @@ public class DatabricksSdkClientRetryTest {
         return new Response(request, 200, "OK", Map.of(), "{}");
       }
       sent.add(request);
+      authorizations.add(request.getHeaders().get("Authorization"));
       Object next = script.size() > 1 ? script.remove(0) : script.get(0);
       if (next instanceof IOException) {
         throw (IOException) next;
@@ -85,13 +92,20 @@ public class DatabricksSdkClientRetryTest {
   }
 
   private static ApiClient apiClient(HttpClient transport, IDatabricksConnectionContext context) {
+    return apiClient(transport, context, NO_SLEEP);
+  }
+
+  private static ApiClient apiClient(
+      HttpClient transport,
+      IDatabricksConnectionContext context,
+      DatabricksSdkClient.RetrySleeper sleeper) {
     DatabricksConfig config =
         new DatabricksConfig()
             .setHost("https://example.com")
             .setAuthType("pat")
             .setToken("test-token")
             .setHttpClient(transport);
-    return DatabricksSdkClient.buildApiClient(config, null, true, context);
+    return DatabricksSdkClient.buildApiClient(config, null, true, context, sleeper);
   }
 
   private static DatabricksSdkClient sdkClient(
@@ -126,11 +140,45 @@ public class DatabricksSdkClientRetryTest {
   @Test
   void retryAfterWaitIsHonored() throws Exception {
     ScriptedTransport transport = new ScriptedTransport(status(429, "1"), ok(STATEMENT_BODY));
-    long start = System.nanoTime();
-    assertEquals("s1", executeStatement(transport, context()).getStatementId());
-    long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+    List<Long> waits = new ArrayList<>();
+    ApiClient client = apiClient(transport, context(), millis -> waits.add(millis));
+    assertEquals(
+        "s1",
+        client
+            .execute(
+                new Request(Request.POST, STATEMENT_PATH, "{}"), ExecuteStatementResponse.class)
+            .getStatementId());
     assertEquals(2, transport.sent.size());
-    assertTrue(elapsedMillis >= 1000, "waited " + elapsedMillis + " ms");
+    assertEquals(List.of(1000L), waits);
+  }
+
+  @Test
+  void retryResendCarriesFreshAuthorizationHeader() throws Exception {
+    // Each authenticate() call issues a new token, as an expiring OAuth token would be refreshed.
+    AtomicInteger tokenCount = new AtomicInteger();
+    ScriptedTransport transport = new ScriptedTransport(status(429, "1"), ok(STATEMENT_BODY));
+    DatabricksConfig config =
+        new DatabricksConfig().setHost("https://example.com").setHttpClient(transport);
+    config.setCredentialsProvider(
+        new CredentialsProvider() {
+          @Override
+          public String authType() {
+            return "test-rotating-token";
+          }
+
+          @Override
+          public HeaderFactory configure(DatabricksConfig ignored) {
+            return () -> Map.of("Authorization", "Bearer token-" + tokenCount.incrementAndGet());
+          }
+        });
+    ApiClient client = DatabricksSdkClient.buildApiClient(config, null, true, context(), NO_SLEEP);
+    client.execute(new Request(Request.POST, STATEMENT_PATH, "{}"), ExecuteStatementResponse.class);
+    assertEquals(2, transport.authorizations.size());
+    String first = transport.authorizations.get(0);
+    String resend = transport.authorizations.get(1);
+    assertNotNull(first);
+    assertTrue(resend.startsWith("Bearer token-"), resend);
+    assertNotEquals(first, resend);
   }
 
   @Test

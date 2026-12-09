@@ -65,6 +65,7 @@ import java.net.UnknownHostException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLHandshakeException;
@@ -149,6 +150,17 @@ public class DatabricksSdkClient implements IDatabricksClient {
       String customerUserAgentSegment,
       boolean responseCompressionEnabled,
       IDatabricksConnectionContext retryContext) {
+    return buildApiClient(
+        config, customerUserAgentSegment, responseCompressionEnabled, retryContext, Thread::sleep);
+  }
+
+  @VisibleForTesting
+  static ApiClient buildApiClient(
+      DatabricksConfig config,
+      String customerUserAgentSegment,
+      boolean responseCompressionEnabled,
+      IDatabricksConnectionContext retryContext,
+      RetrySleeper sleeper) {
     HttpClient transport = config.getHttpClient();
     HttpClient delegate = transport;
     // Weak identity keys survive the SDK's URL mutations without retaining failed requests.
@@ -169,7 +181,9 @@ public class DatabricksSdkClient implements IDatabricksClient {
           }
           DriverRetryState retryState =
               retryStates.computeIfAbsent(request, ignored -> new DriverRetryState());
-          Response response = executeWithDriverRetries(delegate, request, retryContext, retryState);
+          Response response =
+              executeWithDriverRetries(
+                  delegate, request, retryContext, retryState, config::authenticate, sleeper);
           retryStates.remove(request);
           if (request instanceof CreateSessionHttpRequest) {
             String header = response.getFirstHeader(REALTIME_SESSION_HEADER);
@@ -196,12 +210,20 @@ public class DatabricksSdkClient implements IDatabricksClient {
     int executionCount = 1;
   }
 
+  /** Waits before a driver-level retry. Tests inject a no-op so they do not sleep for real. */
+  @FunctionalInterface
+  interface RetrySleeper {
+    void sleep(long millis) throws InterruptedException;
+  }
+
   /** Sends {@code request}, retrying retryable status codes as the Thrift client does. */
   private static Response executeWithDriverRetries(
       HttpClient delegate,
       Request request,
       IDatabricksConnectionContext retryContext,
-      DriverRetryState retryState)
+      DriverRetryState retryState,
+      Supplier<Map<String, String>> authenticate,
+      RetrySleeper sleeper)
       throws IOException {
     for (; ; retryState.executionCount++) {
       Response response = delegate.execute(request);
@@ -233,11 +255,13 @@ public class DatabricksSdkClient implements IDatabricksClient {
         response.getBody().close();
       }
       try {
-        Thread.sleep(1000L * delaySeconds);
+        sleeper.sleep(1000L * delaySeconds);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         throw new InterruptedIOException("Interrupted while waiting to retry the request");
       }
+      // Tokens can expire during a long wait: re-authenticate before each resend, as the SDK does.
+      request.withHeaders(authenticate.get());
     }
   }
 
