@@ -1031,8 +1031,9 @@ public class DatabricksSdkClient implements IDatabricksClient {
       format = Format.ARROW_STREAM;
       disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (isApc) {
-      // APC requires INLINE_OR_EXTERNAL_LINKS; the result-download opt-out is carried by the
-      // can_cloud_download=false session config set at session creation.
+      // APC rejects any disposition other than INLINE_OR_EXTERNAL_LINKS. Note: APC does not
+      // translate the can_cloud_download alias, so EnableQueryResultDownload=0 does not yet
+      // prevent external links on APC.
       format = Format.ARROW_BATCH;
       disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (cloudFetch) {
