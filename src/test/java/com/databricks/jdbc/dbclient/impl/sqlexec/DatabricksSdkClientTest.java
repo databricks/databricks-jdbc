@@ -703,6 +703,7 @@ public class DatabricksSdkClientTest {
     JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
     assertEquals(expectNative ? "ARROW_STREAM" : "ARROW_BATCH", body.path("format").asText());
     assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
+    assertEquals(expectNative ? "LZ4_FRAME" : "NONE", body.path("result_compression").asText());
     assertEquals(
         metadataOperationType == null ? null : metadataOperationType.getHeaderValue(),
         transportRequest.getHeaders().get("X-Databricks-Metadata-Operation-Type"));
