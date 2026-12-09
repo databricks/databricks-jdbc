@@ -25,6 +25,7 @@ import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.core.ResultSchema;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
 import com.databricks.sdk.core.utils.SerDeUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -119,11 +120,14 @@ public class ExecutionResultFactoryTest {
     ResultData data = new ResultData().setColumnarData(new ColumnarData());
 
     try (MockedStatic<TelemetryHelper> telemetry = mockStatic(TelemetryHelper.class)) {
-      assertThrows(
-          DatabricksParsingException.class,
-          () ->
-              ExecutionResultFactory.getResultSet(
-                  data, manifest, STATEMENT_ID, session, parentStatement));
+      DatabricksParsingException e =
+          assertThrows(
+              DatabricksParsingException.class,
+              () ->
+                  ExecutionResultFactory.getResultSet(
+                      data, manifest, STATEMENT_ID, session, parentStatement));
+      assertEquals(DatabricksDriverErrorCode.INVALID_STATE.name(), e.getSQLState());
+      assertEquals(DatabricksDriverErrorCode.INVALID_STATE.getCode(), e.getErrorCode());
       telemetry.verify(
           () ->
               TelemetryHelper.setResultFormat(

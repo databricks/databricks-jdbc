@@ -79,7 +79,9 @@ class ExecutionResultFactory {
         && manifest.getFormat() != Format.COLUMN_BASED_SET) {
       throw new DatabricksParsingException(
           String.format("Response format %s cannot contain columnar_data", manifest.getFormat()),
-          DatabricksDriverErrorCode.INVALID_STATE);
+          null,
+          DatabricksDriverErrorCode.INVALID_STATE.name(),
+          DatabricksDriverErrorCode.INVALID_STATE.getCode());
     }
     switch (manifest.getFormat()) {
       case ARROW_BATCH:
