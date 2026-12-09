@@ -352,7 +352,14 @@ public class DatabricksSdkClient implements IDatabricksClient {
         suppliedRequest != null
             ? suppliedRequest
             : getRequest(
-                statementType, sql, computeResource, session, parameters, parentStatement, false);
+                statementType,
+                sql,
+                computeResource,
+                session,
+                parameters,
+                parentStatement,
+                metadataOperationType,
+                false);
     ExecuteStatementResponse response;
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
     boolean realtimeSession = sessionInfo != null && sessionInfo.realtimeSession();
@@ -585,7 +592,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setSessionId(session.getSessionId());
     StatementType statementType = StatementType.SQL;
     ExecuteStatementRequest request =
-        getRequest(statementType, sql, computeResource, session, parameters, parentStatement, true);
+        getRequest(
+            statementType, sql, computeResource, session, parameters, parentStatement, null, true);
     ExecuteStatementResponse response;
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
     boolean realtimeSession = sessionInfo != null && sessionInfo.realtimeSession();
@@ -1006,6 +1014,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       IDatabricksSession session,
       Map<Integer, ImmutableSqlParameter> parameters,
       IDatabricksStatementInternal parentStatement,
+      MetadataOperationType metadataOperationType,
       boolean executeAsync)
       throws SQLException {
     ImmutableSessionInfo sessionInfo = session.getSessionInfo();
@@ -1019,8 +1028,12 @@ public class DatabricksSdkClient implements IDatabricksClient {
     Format format;
     Disposition disposition;
     if (isApc) {
-      format = Format.ARROW_BATCH;
-      disposition = cloudFetch ? Disposition.INLINE_OR_EXTERNAL_LINKS : Disposition.INLINE;
+      // APC rejects any disposition other than INLINE_OR_EXTERNAL_LINKS.
+      format =
+          metadataOperationType != null && metadataOperationType.isThriftNativeSupported()
+              ? Format.ARROW_STREAM
+              : Format.ARROW_BATCH;
+      disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
     } else if (cloudFetch) {
       format = Format.ARROW_STREAM;
       disposition =
@@ -1037,7 +1050,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     long maxRows =
         (parentStatement == null) ? DEFAULT_RESULT_ROW_LIMIT : parentStatement.getMaxRows();
     CompressionCodec compressionCodec = session.getCompressionCodec();
-    if (isApc || format.equals(Format.JSON_ARRAY)) {
+    if (format.equals(Format.ARROW_BATCH) || format.equals(Format.JSON_ARRAY)) {
       LOGGER.debug("Results are inline, skipping compression.");
       compressionCodec = CompressionCodec.NONE;
     }
@@ -1090,6 +1103,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
             session,
             Collections.emptyMap(),
             parentStatement,
+            null,
             false);
     List<StatementParameterSet> seaParameterSets =
         parameterSets.stream()
