@@ -1030,7 +1030,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     if (isApc) {
       // APC rejects any disposition other than INLINE_OR_EXTERNAL_LINKS.
       format =
-          metadataOperationType != null && metadataOperationType.isApcNativeMetadata()
+          metadataOperationType != null && metadataOperationType.isThriftNativeSupported()
               ? Format.ARROW_STREAM
               : Format.ARROW_BATCH;
       disposition = Disposition.INLINE_OR_EXTERNAL_LINKS;
