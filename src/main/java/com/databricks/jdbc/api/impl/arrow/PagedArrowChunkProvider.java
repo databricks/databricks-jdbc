@@ -145,9 +145,14 @@ class PagedArrowChunkProvider implements ChunkProvider {
 
   @Override
   public boolean hasNextChunk() {
-    if (closed) return false;
-    if (!endOfStream) return true;
-    return !consumptionOrder.isEmpty();
+    prefetchLock.lock();
+    try {
+      if (closed) return false;
+      if (!endOfStream) return true;
+      return !consumptionOrder.isEmpty();
+    } finally {
+      prefetchLock.unlock();
+    }
   }
 
   @Override
@@ -314,27 +319,32 @@ class PagedArrowChunkProvider implements ChunkProvider {
     ArrowResultChunk chunk = processResultData(resultData);
     long rowCount = decoder.getRowCount(resultData, chunk);
 
-    // Store chunk, enqueue for consumption, and update state
-    chunks.put(chunkIndex, chunk);
-    consumptionOrder.add(chunkIndex);
-    chunksInMemory.incrementAndGet();
-    highestFetchedChunkIndex.updateAndGet(cur -> Math.max(cur, chunkIndex));
-    totalRowCount.addAndGet(rowCount);
-    nextFetchRowOffset.addAndGet(rowCount);
+    // Publish the chunk and its continuation state atomically so consumers cannot observe the
+    // final chunk before endOfStream is set.
+    prefetchLock.lock();
+    try {
+      chunks.put(chunkIndex, chunk);
+      consumptionOrder.add(chunkIndex);
+      chunksInMemory.incrementAndGet();
+      highestFetchedChunkIndex.updateAndGet(cur -> Math.max(cur, chunkIndex));
+      totalRowCount.addAndGet(rowCount);
+      nextFetchRowOffset.addAndGet(rowCount);
+
+      if (resultData.getNextChunkIndex() != null) {
+        nextFetchChunkIndex.set(resultData.getNextChunkIndex());
+      } else {
+        endOfStream = true;
+        LOGGER.debug("End of stream at chunk {}", chunkIndex);
+      }
+    } finally {
+      prefetchLock.unlock();
+    }
 
     LOGGER.debug(
         "Chunk {} ready: rowCount={}, hasMore={}",
         chunkIndex,
         rowCount,
         resultData.getNextChunkIndex() != null);
-
-    // Update continuation
-    if (resultData.getNextChunkIndex() != null) {
-      nextFetchChunkIndex.set(resultData.getNextChunkIndex());
-    } else {
-      endOfStream = true;
-      LOGGER.debug("End of stream at chunk {}", chunkIndex);
-    }
 
     notifyChunkAvailable();
   }
