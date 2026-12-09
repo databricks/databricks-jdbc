@@ -120,6 +120,16 @@ public class DatabricksSdkClientRetryTest {
   }
 
   @Test
+  void retryRequestDescriptionContainsOnlyStatusMethodAndPath() {
+    Request request =
+        new Request(
+            Request.POST, "https://example.com/sql/execute?token=private-query", "private-body");
+
+    assertEquals(
+        "HTTP 503 POST /sql/execute", DatabricksSdkClient.retryRequestDescription(request, 503));
+  }
+
+  @Test
   void rateLimitWithRetryAfterIsRetriedOnCreateSession() throws Exception {
     ScriptedTransport transport =
         new ScriptedTransport(status(429, "0"), status(429, "0"), ok(SESSION_BODY));

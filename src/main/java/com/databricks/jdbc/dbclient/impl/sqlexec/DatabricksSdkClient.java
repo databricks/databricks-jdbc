@@ -60,6 +60,7 @@ import java.math.BigDecimal;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.PortUnreachableException;
+import java.net.URI;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.sql.SQLException;
@@ -241,7 +242,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
               retryState.executionCount,
               request::getMethod,
               retryState.budget,
-              "HTTP " + response);
+              retryRequestDescription(request, statusCode));
       if (delaySeconds < 0) {
         return response;
       }
@@ -263,6 +264,15 @@ public class DatabricksSdkClient implements IDatabricksClient {
       // Tokens can expire during a long wait: re-authenticate before each resend, as the SDK does.
       request.withHeaders(authenticate.get());
     }
+  }
+
+  @VisibleForTesting
+  static String retryRequestDescription(Request request, int statusCode) {
+    String path = URI.create(request.getUrl()).getRawPath();
+    if (path == null || path.isEmpty()) {
+      path = "/";
+    }
+    return "HTTP " + statusCode + " " + request.getMethod() + " " + path;
   }
 
   /** The Retry-After value in whole seconds, or -1 when it is absent or not a number of seconds. */
