@@ -2491,7 +2491,7 @@ public class DatabricksResultSetTest {
   }
 
   @Test
-  void testUnknownTotalSeaColumnarCursorState() throws Exception {
+  void testSeaColumnarCursorStateAfterLastRow() throws Exception {
     DatabricksResultSet resultSet = getSeaColumnarResultSet("value");
 
     assertTrue(resultSet.next());

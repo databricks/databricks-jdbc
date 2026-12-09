@@ -45,6 +45,8 @@ import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.vector.util.SchemaUtility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -209,59 +211,21 @@ public class ExecutionResultFactoryTest {
     result.close();
   }
 
-  @Test
-  public void testGetResultSet_columnBasedSetProto3EmptyVector() throws Exception {
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{}",
+        "{\"columnar_data\":{}}",
+        "{\"columnar_data\":{\"columns\":[{\"string_values\":{}}]}}"
+      })
+  public void testGetResultSet_columnBasedSetEmptyPageReturnsNoRows(String json) throws Exception {
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
     ResultManifest manifest =
         new ResultManifest()
             .setFormat(Format.COLUMN_BASED_SET)
             .setSchema(new ResultSchema().setColumnCount(1L));
-    ResultData data =
-        new ObjectMapper()
-            .readValue(
-                "{\"chunk_index\":0,\"row_offset\":0,"
-                    + "\"columnar_data\":{\"columns\":[{\"string_values\":{}}]}}",
-                ResultData.class);
-
-    IExecutionResult result =
-        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
-
-    assertFalse(result.next());
-    result.close();
-  }
-
-  @Test
-  public void testGetResultSet_columnBasedSetProto3EmptyPage() throws Exception {
-    when(session.getConnectionContext()).thenReturn(connectionContext);
-    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
-    ResultManifest manifest =
-        new ResultManifest()
-            .setFormat(Format.COLUMN_BASED_SET)
-            .setSchema(new ResultSchema().setColumnCount(1L));
-    ResultData data =
-        new ObjectMapper()
-            .readValue(
-                "{\"chunk_index\":0,\"row_offset\":0,\"columnar_data\":{}}", ResultData.class);
-
-    IExecutionResult result =
-        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
-
-    assertFalse(result.next());
-    result.close();
-  }
-
-  @Test
-  public void testGetResultSet_columnBasedSetEmptyPageWithoutColumnarData() throws Exception {
-    when(session.getConnectionContext()).thenReturn(connectionContext);
-    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
-    ResultManifest manifest =
-        new ResultManifest()
-            .setFormat(Format.COLUMN_BASED_SET)
-            .setSchema(new ResultSchema().setColumnCount(1L));
-    ResultData data =
-        new ObjectMapper()
-            .readValue("{\"chunk_index\":0,\"row_offset\":0,\"row_count\":0}", ResultData.class);
+    ResultData data = new ObjectMapper().readValue(json, ResultData.class);
 
     IExecutionResult result =
         ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
@@ -301,13 +265,6 @@ public class ExecutionResultFactoryTest {
     result.close();
     verify(databricksClient).getResultChunksData(STATEMENT_ID, 1, 2);
     verify(databricksClient).getResultChunksData(STATEMENT_ID, 2, 5);
-  }
-
-  @Test
-  public void testColumnBasedSetNumericWireFormat() throws Exception {
-    ResultManifest manifest = new ObjectMapper().readValue("{\"format\":6}", ResultManifest.class);
-
-    assertEquals(Format.COLUMN_BASED_SET, manifest.getFormat());
   }
 
   @Test

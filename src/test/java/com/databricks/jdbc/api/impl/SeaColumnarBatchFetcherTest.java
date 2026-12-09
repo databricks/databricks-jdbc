@@ -59,7 +59,7 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
-  void treatsMissingFirstPageAsEmptyResult() throws Exception {
+  void treatsMissingFirstPageAsEmpty() throws Exception {
     TFetchResultsResp response = newFetcher().adaptFirstPage(null);
 
     assertTrue(response.getResults().getColumns().isEmpty());
@@ -72,13 +72,12 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
-  void rejectsVectorWithoutValuesArm() {
-    assertInvalidState(
-        firstPageFailure(page(new ColumnVector())), "Unsupported columnar values arm");
+  void rejectsVectorWithUnknownValueType() {
+    assertInvalidState(firstPageFailure(page(new ColumnVector())), "Unsupported column value type");
   }
 
   @Test
-  void fetchNextBatchFailsWithoutContinuation() throws Exception {
+  void fetchNextBatchFailsAfterLastPage() throws Exception {
     SeaColumnarBatchFetcher fetcher = newFetcher();
     assertFalse(fetcher.adaptFirstPage(page(strings("a"))).isHasMoreRows());
 

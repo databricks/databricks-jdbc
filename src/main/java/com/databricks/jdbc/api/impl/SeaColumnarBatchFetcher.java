@@ -113,7 +113,7 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
 
   private static TColumn toThriftColumn(ColumnVector vector) throws DatabricksSQLException {
     if (vector == null) {
-      throw invalid("Unsupported columnar values arm");
+      throw invalid("Unsupported column value type");
     }
     byte[] nulls = vector.getNullMask();
     if (vector.getBoolValues() != null) {
@@ -156,7 +156,7 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
       }
       return TColumn.binaryVal(new TBinaryColumn().setValues(values).setNulls(nulls));
     }
-    throw invalid("Unsupported columnar values arm");
+    throw invalid("Unsupported column value type");
   }
 
   private static DatabricksSQLException invalid(String message) {

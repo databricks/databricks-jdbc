@@ -367,7 +367,7 @@ public class StreamingColumnarResultTest {
   }
 
   @Test
-  void testNonEmptyBatchFollowedByEmptyTerminalBatch() throws SQLException {
+  void testNextReturnsFalseWhenLastBatchIsEmpty() throws SQLException {
     TFetchResultsResp dataBatch =
         createResponseWithStringData(Arrays.asList("row1_col1", "row1_col2"), true);
     TFetchResultsResp emptyTerminal = createEmptyResponse(false);
