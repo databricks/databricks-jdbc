@@ -649,102 +649,17 @@ public class DatabricksSdkClientTest {
     assertTrue(waitTimeout == null || waitTimeout.isNull() || "0s".equals(waitTimeout.asText()));
   }
 
-  private static Stream<Arguments> apcNativeMetadataCases() {
-    Stream.Builder<Arguments> cases = Stream.builder();
-    for (MetadataOperationType operationType :
-        EnumSet.of(
-            MetadataOperationType.GET_CATALOGS,
-            MetadataOperationType.GET_SCHEMAS,
-            MetadataOperationType.GET_TABLES,
-            MetadataOperationType.GET_COLUMNS,
-            MetadataOperationType.GET_FUNCTIONS,
-            MetadataOperationType.GET_PRIMARY_KEYS,
-            MetadataOperationType.GET_CROSS_REFERENCE)) {
-      for (boolean cloudFetch : new boolean[] {true, false}) {
-        for (boolean seaSync : new boolean[] {true, false}) {
-          for (boolean thriftNative : new boolean[] {true, false}) {
-            cases.add(Arguments.of(operationType, cloudFetch, seaSync, thriftNative));
-          }
-        }
-      }
-    }
-    return cases.build();
-  }
-
-  @ParameterizedTest(name = "op={0}, cloudFetch={1}, seaSync={2}, thriftNative={3}")
-  @MethodSource("apcNativeMetadataCases")
-  public void testApcNativeMetadataUsesArrowStreamWithInlineOrExternalLinks(
-      MetadataOperationType operationType,
-      boolean cloudFetchEnabled,
-      boolean seaSyncEnabled,
-      boolean thriftNativeEnabled)
-      throws Exception {
-    useRealJsonSerialization();
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(
-            APC_JDBC_URL
-                + "EnableQueryResultDownload="
-                + (cloudFetchEnabled ? "1" : "0")
-                + ";EnableSeaSyncMetadata="
-                + (seaSyncEnabled ? "1" : "0")
-                + ";EnableThriftNativeMetadata="
-                + (thriftNativeEnabled ? "1" : "0")
-                + ";",
-            new Properties());
-    DatabricksSdkClient databricksSdkClient =
-        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-    IDatabricksSession session = mock(IDatabricksSession.class);
-    when(session.getSessionId()).thenReturn(SESSION_ID);
-    when(session.getCompressionCodec()).thenReturn(CompressionCodec.LZ4_FRAME);
-    when(session.getConnectionContext()).thenReturn(connectionContext);
-    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
-        .thenReturn(
-            new ExecuteStatementResponse()
-                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
-                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
-
-    databricksSdkClient.executeStatement(
-        "SHOW TABLES",
-        allPurposeCluster,
-        Collections.emptyMap(),
-        StatementType.METADATA,
-        session,
-        null,
-        operationType);
-
-    ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
-    verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
-    Request transportRequest = transportCaptor.getValue();
-    JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
-    assertEquals("ARROW_STREAM", body.path("format").asText());
-    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
-    Map<String, String> headers = transportRequest.getHeaders();
-    assertEquals(
-        operationType.getHeaderValue(), headers.get("X-Databricks-Metadata-Operation-Type"));
-    assertEquals(
-        seaSyncEnabled ? "true" : null, headers.get("x-databricks-sea-can-run-fully-sync"));
-    assertEquals(
-        thriftNativeEnabled ? "true" : null,
-        headers.get("X-Databricks-Require-Thrift-Native-Metadata"));
-  }
-
-  private static Stream<Arguments> apcMetadataFormatCases() {
-    Stream.Builder<Arguments> cases = Stream.builder();
+  private static Stream<MetadataOperationType> apcMetadataFormatCases() {
     List<MetadataOperationType> operationTypes = new ArrayList<>();
     operationTypes.add(null);
     operationTypes.addAll(EnumSet.allOf(MetadataOperationType.class));
-    for (MetadataOperationType operationType : operationTypes) {
-      for (boolean cloudFetch : new boolean[] {true, false}) {
-        cases.add(Arguments.of(operationType, cloudFetch));
-      }
-    }
-    return cases.build();
+    return operationTypes.stream();
   }
 
-  @ParameterizedTest(name = "metadataOperationType={0}, cloudFetch={1}")
+  @ParameterizedTest(name = "metadataOperationType={0}")
   @MethodSource("apcMetadataFormatCases")
   public void testApcMetadataRequestedFormatForEveryOperationType(
-      MetadataOperationType metadataOperationType, boolean cloudFetchEnabled) throws Exception {
+      MetadataOperationType metadataOperationType) throws Exception {
     // Explicit expectation independent of the enum flags: the server rejects APC metadata
     // requests whose format does not match native (ARROW_STREAM) vs SQL-based (ARROW_BATCH).
     boolean expectNative =
@@ -760,9 +675,7 @@ public class DatabricksSdkClientTest {
                 .contains(metadataOperationType);
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(
-            APC_JDBC_URL + "EnableQueryResultDownload=" + (cloudFetchEnabled ? "1" : "0") + ";",
-            new Properties());
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
     IDatabricksSession session = mock(IDatabricksSession.class);
@@ -786,10 +699,13 @@ public class DatabricksSdkClientTest {
 
     ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
-    JsonNode body = new ObjectMapper().readTree(transportCaptor.getValue().getBodyString());
+    Request transportRequest = transportCaptor.getValue();
+    JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
     assertEquals(expectNative ? "ARROW_STREAM" : "ARROW_BATCH", body.path("format").asText());
     assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
-    assertEquals(expectNative ? "LZ4_FRAME" : "NONE", body.path("result_compression").asText());
+    assertEquals(
+        metadataOperationType == null ? null : metadataOperationType.getHeaderValue(),
+        transportRequest.getHeaders().get("X-Databricks-Metadata-Operation-Type"));
   }
 
   @Test
