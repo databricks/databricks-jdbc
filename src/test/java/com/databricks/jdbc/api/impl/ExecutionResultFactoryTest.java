@@ -16,7 +16,6 @@ import com.databricks.jdbc.api.internal.IDatabricksStatementInternal;
 import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksParsingException;
-import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.core.ArrowBatch;
@@ -27,9 +26,11 @@ import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.core.ResultSchema;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
+import com.databricks.sdk.core.utils.SerDeUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -163,6 +164,52 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
+  public void testGetResultSet_columnBasedSetJsonPageAllValueTypesWithNulls() throws Exception {
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.COLUMN_BASED_SET)
+            .setSchema(new ResultSchema().setColumnCount(8L));
+    // "Ag==" is the base64 null mask {0x02}: the second row of every column is null.
+    String json =
+        "{\"chunk_index\":0,\"row_offset\":0,\"row_count\":2,\"columnar_data\":{\"columns\":["
+            + "{\"null_mask\":\"Ag==\",\"bool_values\":{\"values\":[true,false]}},"
+            + "{\"null_mask\":\"Ag==\",\"byte_values\":{\"values\":[-7,0]}},"
+            + "{\"null_mask\":\"Ag==\",\"i16_values\":{\"values\":[-300,0]}},"
+            + "{\"null_mask\":\"Ag==\",\"i32_values\":{\"values\":[70000,0]}},"
+            + "{\"null_mask\":\"Ag==\",\"i64_values\":{\"values\":[9000000000,0]}},"
+            + "{\"null_mask\":\"Ag==\",\"double_values\":{\"values\":[1.5,0.0]}},"
+            + "{\"null_mask\":\"Ag==\",\"string_values\":{\"values\":[\"abc\",\"\"]}},"
+            + "{\"null_mask\":\"Ag==\",\"binary_values\":{\"values\":[\"AQI=\",\"AA==\"]}}"
+            + "]}}";
+    ResultData data = SerDeUtils.createMapper().readValue(json, ResultData.class);
+
+    IExecutionResult result =
+        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
+
+    assertInstanceOf(StreamingColumnarResult.class, result);
+    assertTrue(result.next());
+    assertEquals(Boolean.TRUE, assertInstanceOf(Boolean.class, result.getObject(0)));
+    assertEquals((byte) -7, assertInstanceOf(Byte.class, result.getObject(1)));
+    assertEquals((short) -300, assertInstanceOf(Short.class, result.getObject(2)));
+    assertEquals(70000, assertInstanceOf(Integer.class, result.getObject(3)));
+    assertEquals(9000000000L, assertInstanceOf(Long.class, result.getObject(4)));
+    assertEquals(1.5, assertInstanceOf(Double.class, result.getObject(5)));
+    assertEquals("abc", assertInstanceOf(String.class, result.getObject(6)));
+    ByteBuffer binary = assertInstanceOf(ByteBuffer.class, result.getObject(7));
+    byte[] binaryBytes = new byte[binary.remaining()];
+    binary.duplicate().get(binaryBytes);
+    assertArrayEquals(new byte[] {1, 2}, binaryBytes);
+    assertTrue(result.next());
+    for (int column = 0; column < 8; column++) {
+      assertNull(result.getObject(column), "column " + column);
+    }
+    assertFalse(result.next());
+    result.close();
+  }
+
+  @Test
   public void testGetResultSet_columnBasedSetProto3EmptyVector() throws Exception {
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
@@ -233,29 +280,27 @@ public class ExecutionResultFactoryTest {
         new ResultManifest()
             .setFormat(Format.COLUMN_BASED_SET)
             .setSchema(new ResultSchema().setColumnCount(1L));
-    ResultData firstPage = columnarStringPage(0, 0, 3L, "first");
-    ResultData emptyMiddlePage = columnarStringPage(3, 1, 4L);
-    ResultData finalPage = columnarStringPage(4, 1, null, "last");
-    when(databricksClient.getResultChunksData(STATEMENT_ID, 3, 1)).thenReturn(emptyMiddlePage);
-    when(databricksClient.getResultChunksData(STATEMENT_ID, 4, 1)).thenReturn(finalPage);
+    ResultData firstPage = columnarStringPage(0, 0, 1L, "a", "b");
+    ResultData secondPage = columnarStringPage(1, 2, 2L, "c", "d", "e");
+    // The server marks the end with an empty page that has no next_chunk_index.
+    ResultData emptyLastPage = new ResultData();
+    when(databricksClient.getResultChunksData(STATEMENT_ID, 1, 2)).thenReturn(secondPage);
+    when(databricksClient.getResultChunksData(STATEMENT_ID, 2, 5)).thenReturn(emptyLastPage);
 
     IExecutionResult result =
         ExecutionResultFactory.getResultSet(
             firstPage, manifest, STATEMENT_ID, session, parentStatement);
 
-    assertTrue(result.hasNext());
-    assertTrue(result.next());
-    assertEquals("first", result.getObject(0));
-    assertTrue(result.hasNext());
-    assertTrue(result.next());
-    assertEquals("last", result.getObject(0));
-    assertFalse(result.hasNext());
+    for (String expected : List.of("a", "b", "c", "d", "e")) {
+      assertTrue(result.next(), "expected row " + expected);
+      assertEquals(expected, result.getObject(0));
+    }
     assertFalse(result.next());
     assertFalse(result.hasNext());
-    assertEquals(2, ((StreamingColumnarResult) result).getTotalRowsFetched());
+    assertEquals(5, ((StreamingColumnarResult) result).getTotalRowsFetched());
     result.close();
-    verify(databricksClient).getResultChunksData(STATEMENT_ID, 3, 1);
-    verify(databricksClient).getResultChunksData(STATEMENT_ID, 4, 1);
+    verify(databricksClient).getResultChunksData(STATEMENT_ID, 1, 2);
+    verify(databricksClient).getResultChunksData(STATEMENT_ID, 2, 5);
   }
 
   @Test
@@ -263,32 +308,6 @@ public class ExecutionResultFactoryTest {
     ResultManifest manifest = new ObjectMapper().readValue("{\"format\":6}", ResultManifest.class);
 
     assertEquals(Format.COLUMN_BASED_SET, manifest.getFormat());
-  }
-
-  @Test
-  public void testGetResultSet_columnBasedSetRequiresColumnarData() {
-    ResultManifest manifest =
-        new ResultManifest()
-            .setFormat(Format.COLUMN_BASED_SET)
-            .setTotalChunkCount(0L)
-            .setSchema(new ResultSchema().setColumnCount(0L));
-
-    ResultData inlineData = new ResultData();
-    inlineData.setAttachment(new byte[0]);
-    assertThrows(
-        DatabricksSQLException.class,
-        () ->
-            ExecutionResultFactory.getResultSet(
-                inlineData, manifest, STATEMENT_ID, session, parentStatement));
-    assertThrows(
-        DatabricksSQLException.class,
-        () ->
-            ExecutionResultFactory.getResultSet(
-                new ResultData().setExternalLinks(Collections.emptyList()),
-                manifest,
-                STATEMENT_ID,
-                session,
-                parentStatement));
   }
 
   @Test

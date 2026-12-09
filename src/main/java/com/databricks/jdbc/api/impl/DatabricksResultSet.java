@@ -645,9 +645,8 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       LOGGER.debug("Heartbeat is not supported for APC statements");
       return false;
     }
-    // SEA inline continuations do not require server-side statement heartbeats.
-    if (resultSetType == ResultSetType.SEA_INLINE
-        || resultSetType == ResultSetType.SEA_COLUMNAR_INLINE) {
+    // SEA inline — all data loaded in memory at construction
+    if (resultSetType == ResultSetType.SEA_INLINE) {
       return false;
     }
     // Update count — no result rows

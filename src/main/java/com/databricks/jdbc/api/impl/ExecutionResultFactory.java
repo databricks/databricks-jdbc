@@ -86,9 +86,8 @@ class ExecutionResultFactory {
       case ARROW_STREAM:
         return new ArrowResult(manifest, data, statementId, session);
       case COLUMN_BASED_SET:
-        SeaColumnarBatchFetcher fetcher =
-            new SeaColumnarBatchFetcher(data, manifest, statementId, session);
-        return new StreamingColumnarResult(fetcher.getInitialResponse(), fetcher, session);
+        SeaColumnarBatchFetcher fetcher = new SeaColumnarBatchFetcher(statementId, session);
+        return new StreamingColumnarResult(fetcher.adaptFirstPage(data), fetcher, session);
       case JSON_ARRAY:
         // This is used for metadata and update commands
         return new InlineJsonResult(manifest, data, statementId, session);

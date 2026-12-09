@@ -17,10 +17,9 @@
 - Updated bundled Jackson to 2.18.12 to address CVE-2026-110879.
 - Quote `OffsetDateTime` leaves in the text views of `DatabricksArray`, `DatabricksStruct`, and `DatabricksMap`.
 - Paginated inline APC `ARROW_BATCH` results now use bounded background prefetching to reduce wait time while limiting batches held in memory.
-- SQL Execution API columnar results now expose consistent row-count metadata and JDBC cursor
-  state across paginated responses.
 
 ### Fixed
+- Fixed JDBC cursor state at the end of SQL Execution API Arrow and columnar results: after `next()` returns `false`, `isFirst()` and `isLast()` return `false` and `getRow()` returns `0`, and an empty result never reports `isAfterLast()` as `true`.
 - Preserve String/Number digits for native scale-less DECIMAL/NUMERIC binds using inferred DECIMAL(p,s), rejecting invalid or unrepresentable values at bind time with SQLState INPUT_VALIDATION_ERROR (1015). With native parameters, bounded BigDecimals now use plain wire text and support negative scales (including setBigDecimal and batches); explicit-scale Number conversion preserves float and large-integer digits before rounding and rejects results exceeding 38 digits after rounding.
 - Preserve explicit-scale DECIMAL/NUMERIC rounding with `supportManyParameters=1` without native wire limits, while rejecting nonzero decimal expansion beyond 10,000 rounded coefficient digits.
 
