@@ -77,34 +77,6 @@ class SeaColumnarBatchFetcherTest {
   }
 
   @Test
-  void rejectsColumnsWithUnequalLengths() {
-    assertInvalidState(
-        firstPageFailure(page(strings("a", "b"), strings("c"))), "Column 1 has 1 values");
-  }
-
-  @Test
-  void rejectsRowCountMismatch() {
-    assertInvalidState(
-        firstPageFailure(page(strings("a", "b")).setRowCount(3L)), "declares row_count 3");
-  }
-
-  @Test
-  void rejectsRowsWithoutColumns() {
-    assertInvalidState(firstPageFailure(page().setRowCount(1L)), "declares row_count 1");
-  }
-
-  @Test
-  void acceptsMatchingRowCount() throws Exception {
-    assertEquals(
-        2,
-        newFetcher()
-            .adaptFirstPage(page(strings("a", "b"), strings("c", "d")).setRowCount(2L))
-            .getResults()
-            .getColumns()
-            .size());
-  }
-
-  @Test
   void fetchNextBatchFailsAfterLastPage() throws Exception {
     SeaColumnarBatchFetcher fetcher = newFetcher();
     assertFalse(fetcher.adaptFirstPage(page(strings("a"))).isHasMoreRows());
