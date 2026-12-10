@@ -13,17 +13,19 @@ import java.util.List;
  * data on a per-row, per-column basis, significantly reducing memory allocations.
  */
 public class ColumnarRowView {
-  private final List<TColumn> columns;
+  private final int columnCount;
   private final int rowCount;
   private final ColumnAccessor[] columnAccessors;
 
   public ColumnarRowView(TRowSet rowSet) throws DatabricksSQLException {
-    this.columns = rowSet != null ? rowSet.getColumns() : null;
+    List<TColumn> columns = rowSet != null ? rowSet.getColumns() : null;
 
     if (columns == null || columns.isEmpty()) {
+      this.columnCount = 0;
       this.rowCount = 0;
       this.columnAccessors = new ColumnAccessor[0];
     } else {
+      this.columnCount = columns.size();
       this.rowCount = getColumnSize(columns.get(0));
       this.columnAccessors = new ColumnAccessor[columns.size()];
       for (int i = 0; i < columns.size(); i++) {
@@ -39,7 +41,7 @@ public class ColumnarRowView {
 
   /** Gets the number of columns in this view. */
   public int getColumnCount() {
-    return columns != null ? columns.size() : 0;
+    return columnCount;
   }
 
   /** Gets the value at the specified row and column without materializing the entire row. */
