@@ -6,7 +6,7 @@
 
 - Support TIME decoding and ResultSetMetaData on Thrift and SEA, including nested TIME values and precision up to nanoseconds.
 - Support binding `OffsetDateTime` values as TIMESTAMP parameters, preserving their instant at microsecond precision.
-- All-purpose cluster sessions can now use the SQL Execution API when enabled by the dedicated APC rollout flag; `UseThriftClient=1` keeps Thrift, and `UseThriftClient=0` lets the rollout flag apply even when `TreatMetadataCatalogNameAsPattern=1` is set. Native `ARROW_BATCH` responses support inline single-batch and paginated results, plus external-link results. Known limitation: on all-purpose clusters `EnableQueryResultDownload=0` does not yet prevent external-link results.
+- All-purpose cluster sessions can now use the SQL Execution API when enabled by the dedicated APC rollout flag; `UseThriftClient=1` keeps Thrift, and `UseThriftClient=0` lets the rollout flag apply even when `TreatMetadataCatalogNameAsPattern=1` is set. Native `ARROW_BATCH` responses support inline single-batch and paginated results, plus external-link results. `EnableQueryResultDownload=0` keeps all result chunks inline on all-purpose clusters.
 - `DatabaseMetaData` methods `getCatalogs`, `getSchemas`, `getTables`, `getColumns`, `getFunctions`, `getPrimaryKeys` and `getCrossReference` now work on all-purpose cluster SQL Execution API sessions.
 
 ### Updated

@@ -197,7 +197,13 @@ public class DatabricksSdkClient implements IDatabricksClient {
       } else {
         sessionConf = new java.util.HashMap<>(sessionConf);
       }
-      sessionConf.put("can_cloud_download", "false");
+      if (isApc) {
+        // APC reads the Spark keys directly. The row-set override can enable uploads independently.
+        sessionConf.put("spark.thriftserver.cloudfetch.enabled", "false");
+        sessionConf.put("spark.thriftserver.cloudStoreBasedRowSet.enabled", "false");
+      } else {
+        sessionConf.put("can_cloud_download", "false");
+      }
     }
     if (sessionConf != null && !sessionConf.isEmpty()) {
       request.setSessionConfigs(sessionConf);
