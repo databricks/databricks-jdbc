@@ -5,6 +5,8 @@ import static com.databricks.jdbc.common.util.DatabricksTypeUtil.GEOGRAPHY;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.GEOMETRY;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.INTERVAL;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.MEASURE;
+import static com.databricks.jdbc.common.util.DatabricksTypeUtil.getTimePrecisionAndScale;
+import static com.databricks.jdbc.common.util.DatabricksTypeUtil.isTimeType;
 import static com.databricks.jdbc.common.util.WildcardUtil.isNullOrEmpty;
 import static com.databricks.jdbc.dbclient.impl.common.CommandConstants.*;
 import static com.databricks.jdbc.dbclient.impl.common.TypeValConstants.*;
@@ -769,7 +771,8 @@ public class MetadataResultSetBuilder {
             // check if typeVal is a date/time related field
             if (typeVal != null
                 && (stripBaseTypeName(typeVal).contains(DATE_TYPE)
-                    || stripBaseTypeName(typeVal).contains(TIMESTAMP_TYPE))) {
+                    || stripBaseTypeName(typeVal).contains(TIMESTAMP_TYPE)
+                    || isTimeType(typeVal))) {
               object = getCode(stripBaseTypeName(typeVal));
             } else {
               object = null;
@@ -799,7 +802,7 @@ public class MetadataResultSetBuilder {
                 } else if (mappedColumn
                     .getColumnName()
                     .equals(DECIMAL_DIGITS_COLUMN.getColumnName())) {
-                  object = getUpdatedDecimalDigits(stripBaseTypeName(typeVal), object);
+                  object = getDecimalDigits(typeVal, object);
                 } else if (mappedColumn
                     .getColumnName()
                     .equals(NUM_PREC_RADIX_COLUMN.getColumnName())) {
@@ -963,6 +966,10 @@ public class MetadataResultSetBuilder {
     if (typeVal == null || typeVal.isEmpty() || typeVal.contains(INTERVAL)) {
       return 0;
     }
+    if (isTimeType(typeVal)) {
+      // TIME(p) is a precision, not a length: report the string length, as ResultSetMetaData does.
+      return getTimePrecisionAndScale(typeVal)[0];
+    }
     int sizeFromTypeVal = getSizeFromTypeVal(typeVal);
     if (sizeFromTypeVal != -1) {
       return sizeFromTypeVal;
@@ -1042,6 +1049,15 @@ public class MetadataResultSetBuilder {
     }
     int sqlType = getCode(stripBaseTypeName(typeVal));
     return getSizeInBytes(sqlType);
+  }
+
+  /** DECIMAL_DIGITS for a getColumns row: p for TIME(p), else {@link #getUpdatedDecimalDigits}. */
+  int getDecimalDigits(String typeVal, Object scaleObject) {
+    if (isTimeType(typeVal)) {
+      // The server sends no scale for TIME, so read it from the type text.
+      return getTimePrecisionAndScale(typeVal)[1];
+    }
+    return getUpdatedDecimalDigits(stripBaseTypeName(typeVal), scaleObject);
   }
 
   /**
@@ -1172,6 +1188,9 @@ public class MetadataResultSetBuilder {
   }
 
   int getCode(String s) {
+    if (isTimeType(s)) {
+      return Types.TIME;
+    }
     switch (s) {
       case "STRING":
       case "VARCHAR":
@@ -1728,7 +1747,8 @@ public class MetadataResultSetBuilder {
             // check if typeVal is a date/time related field
             if (typeVal != null
                 && (stripBaseTypeName(typeVal).contains(DATE_TYPE)
-                    || stripBaseTypeName(typeVal).contains(TIMESTAMP_TYPE))) {
+                    || stripBaseTypeName(typeVal).contains(TIMESTAMP_TYPE)
+                    || isTimeType(typeVal))) {
               object = getCode(stripBaseTypeName(typeVal));
             } else {
               object = null;
@@ -1753,7 +1773,7 @@ public class MetadataResultSetBuilder {
                 }
               }
               if (column.getColumnName().equals(DECIMAL_DIGITS_COLUMN.getColumnName())) {
-                object = getUpdatedDecimalDigits(stripBaseTypeName(typeVal), object);
+                object = getDecimalDigits(typeVal, object);
               }
               if (column.getColumnName().equals(NUM_PREC_RADIX_COLUMN.getColumnName())) {
                 if (object == null) {
