@@ -75,7 +75,7 @@ public class ColumnarRowView {
     return row;
   }
 
-  private static int getColumnSize(TColumn column) throws DatabricksSQLException {
+  static int getColumnSize(TColumn column) throws DatabricksSQLException {
     if (column.isSetBinaryVal()) return column.getBinaryVal().getValuesSize();
     if (column.isSetBoolVal()) return column.getBoolVal().getValuesSize();
     if (column.isSetByteVal()) return column.getByteVal().getValuesSize();

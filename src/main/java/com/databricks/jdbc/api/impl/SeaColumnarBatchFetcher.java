@@ -92,9 +92,38 @@ final class SeaColumnarBatchFetcher implements ThriftBatchFetcher {
     }
 
     TRowSet rowSet = toThriftRowSet(columnarData);
-    nextRowOffset = expectedRowOffset + new ColumnarRowView(rowSet).getRowCount();
+    nextRowOffset =
+        expectedRowOffset + validateRowCount(rowSet, page.getRowCount(), expectedChunkIndex);
     nextChunkIndex = page.getNextChunkIndex();
     return new TFetchResultsResp().setResults(rowSet).setHasMoreRows(nextChunkIndex != null);
+  }
+
+  /**
+   * Returns the page row count after checking that every column vector has the same length and that
+   * the length matches the declared row_count, if present.
+   */
+  private static int validateRowCount(TRowSet rowSet, Long declaredRowCount, long chunkIndex)
+      throws DatabricksSQLException {
+    List<TColumn> columns = rowSet.getColumns();
+    int rowCount = 0;
+    for (int i = 0; i < columns.size(); i++) {
+      int size = ColumnarRowView.getColumnSize(columns.get(i));
+      if (i == 0) {
+        rowCount = size;
+      } else if (size != rowCount) {
+        throw invalid(
+            String.format(
+                "Column %d has %d values but column 0 has %d in SEA result page %d",
+                i, size, rowCount, chunkIndex));
+      }
+    }
+    if (declaredRowCount != null && declaredRowCount != rowCount) {
+      throw invalid(
+          String.format(
+              "SEA result page %d declares row_count %d but columnar_data has %d rows",
+              chunkIndex, declaredRowCount, rowCount));
+    }
+    return rowCount;
   }
 
   private static TRowSet toThriftRowSet(ColumnarData columnarData) throws DatabricksSQLException {
