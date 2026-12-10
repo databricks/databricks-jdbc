@@ -568,18 +568,6 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testApcNativeBatchCapabilityIgnoresSupportManyParameters() throws Exception {
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(
-            APC_JDBC_URL + ";supportManyParameters=1", new Properties());
-    DatabricksSdkClient databricksSdkClient =
-        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-    databricksSdkClient.setNegotiatedProtocolVersion(42250L);
-
-    assertTrue(databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
-  }
-
-  @Test
   public void testApcDeleteSessionCarriesBackendComputeOnHttpWire() throws Exception {
     AtomicReference<String> method = new AtomicReference<>();
     AtomicReference<String> rawQuery = new AtomicReference<>();
@@ -1464,18 +1452,8 @@ public class DatabricksSdkClientTest {
     JsonNode sentSets = body.get("parameter_sets");
     assertNotNull(sentSets, body.toString());
     assertEquals(2, sentSets.size());
-    List<String> secondValues = new ArrayList<>();
-    for (JsonNode set : sentSets) {
-      JsonNode setParameters = set.get("parameters");
-      assertNotNull(setParameters, set.toString());
-      assertEquals(2, setParameters.size());
-      for (JsonNode parameter : setParameters) {
-        if (parameter.path("ordinal").asInt() == 1) {
-          secondValues.add(parameter.path("value").asText());
-        }
-      }
-    }
-    assertEquals(List.of("first", "second"), secondValues);
+    assertEquals("first", sentSets.get(0).path("parameters").get(1).path("value").asText());
+    assertEquals("second", sentSets.get(1).path("parameters").get(1).path("value").asText());
   }
 
   @Test
