@@ -198,7 +198,9 @@ public class DatabricksSdkClient implements IDatabricksClient {
         sessionConf = new java.util.HashMap<>(sessionConf);
       }
       if (isApc) {
-        // APC reads the Spark keys directly. The row-set override can enable uploads independently.
+        // SQL warehouses resolve the can_cloud_download alias at session creation. APC passes
+        // session keys through unchanged, so it needs the full Spark names. Set both because
+        // an explicit row-set override can enable uploads even when cloudfetch.enabled is false.
         sessionConf.put("spark.thriftserver.cloudfetch.enabled", "false");
         sessionConf.put("spark.thriftserver.cloudStoreBasedRowSet.enabled", "false");
       } else {
