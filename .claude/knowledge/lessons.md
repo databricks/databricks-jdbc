@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- distilled-through: none -->
+<!-- distilled-through: 2026-12-10 -->
 
 ## JDBC contracts and configuration
 - L-0001 (1×, log:2026-08-14): Types.FLOAT maps to DOUBLE and 8-byte wire values; only Types.REAL is single precision. The declared SQL target type drives wire typing.
@@ -22,6 +22,7 @@
 - L-0017 (1×, #1739): Strip type parameters before enum lookup, derive DECIMAL precision/scale from its declaration, and map TIMESTAMP_NTZ to JDBC TIMESTAMP.
 - L-0018 (1×, #1797): ResultSet configuration must reach session-less metadata, Array and in-memory results, or its documented scope must explicitly cover query results only.
 - L-0019 (1×, #1797): Call checkIfClosed before argument validation or early return in JDBC getters; closed objects must consistently report RESULT_SET_CLOSED.
+- L-0125 (1×, #1834): Before keying request behavior on a broad category like StatementType.METADATA, list every caller in it; test each enum value plus null against a hard-coded expected set.
 
 ## Results and complex types
 - L-0020 (2×, #1659 #1700): Handle null ARRAY/MAP/STRUCT elements before type-specific dispatch, for every element type.
@@ -32,9 +33,9 @@
 - L-0025 (1×, #1731): SEA manifests may omit total_row_count. Continue via next_chunk_index and provider exhaustion; use an explicit unknown-count sentinel before row-count arithmetic.
 - L-0026 (1×, #1731): Enumerate CloudFetch/SEA/Arrow flag combinations when changing provider routing; an unrelated false flag can accidentally select a downstream branch.
 - L-0027 (1×, log:2026-10-22): Reproduce response-format bugs on the cluster/protocol that emits that format; a warehouse test cannot establish behavior of an APC-only response.
-- L-0028 (2×, #1734): Select SEA result providers from actual response shape. URL_BASED_SET may contain inline Arrow with null links, including inline-plus-continuation responses.
+- L-0028 (3×, #1834 #1734): Select SEA result providers from actual response shape. URL_BASED_SET may contain inline Arrow with null links; proto3 JSON drops empty fields, so a page with no attachment, no links and null/0 row_count is an empty chunk.
 - L-0029 (1×, log:2026-10-22): Parameterize complex-type E2E tests across SEA and Thrift with EnableComplexDatatypeSupport=1.
-- L-0030 (1×, #1734): Advance the chunk provider successfully before updating ResultSet cursor state; failed advancement returns false without reading a nonexistent chunk.
+- L-0030 (2×, #1835 #1734): Check the chunk provider's advance result before updating or reading cursor state; return false cleanly on failure. Regression-test a non-empty page followed by an empty terminal page.
 - L-0031 (1×, log:2026-10-27): Use explicit catalog/schema in live metadata tests to avoid warehouse-wide scans; cover null-catalog behavior in unit tests.
 - L-0032 (2×, #1623 #1625): Separate pre-submission, execution and post-commit parsing failures. Never report committed batch work as EXECUTE_FAILED, and clear retryable stored batch state before propagating errors.
 - L-0033 (1×, #1623): Exclude multi-row VALUES INSERTs from native batching or rewrite to the backend's single-row form; unsupported shapes stay on the legacy path.
@@ -45,6 +46,10 @@
 - L-0038 (1×, #1784): After Arrow reads, check the interrupt flag before success. SocketTimeoutException remains retryable; purge partial buffers on IO/runtime failure and assert zero allocated memory.
 - L-0039 (1×, #1632): SEA polling should send a lightweight statement-id request; reusing a large execute request can resend its payload on every poll.
 - L-0040 (1×, #1813): SQL classification must handle WITH-prefixed DML and Spark lexical rules, including backslash escapes, raw strings and continued line comments.
+- L-0121 (1×, #1834): When a chunk provider handles only one result shape, request a disposition guaranteeing that shape on every continuation page, or accept both inline and link-only pages.
+- L-0122 (1×, #1835): Track cursor exhaustion explicitly: after next() returns false, isFirst/isLast are false and getRow is 0; an empty result never reports isAfterLast as true.
+- L-0123 (1×, #1835): Derive resultSetType, telemetry result format and capability gating from the same decision that selects the execution-result handler, not from payload-field presence checks.
+- L-0124 (1×, #1835): When wire value lists carry a separate null mask, replace null elements with a placeholder (0/empty buffer) before unboxing or wrapping, and test a null element in every type arm.
 
 ## Errors and telemetry
 - L-0041 (4×, #1629 #1739 #1752): Use registered DatabricksDriverErrorCode values and the SQLException constructor that preserves numeric vendor code. Assert SQLSTATE/name/code with a distinguishable cause and record telemetry classification.
@@ -80,6 +85,8 @@
 - L-0067 (1×, #1753): Before offline Maven tests, warm Surefire providers and matching junit-platform-launcher, normalize repository IDs, and keep bot warm-up checks best-effort.
 - L-0068 (2×, #1790 #1808 #1811): Performance regressions must fail on revert. Use warmed hot-path call assertions and differential tests against the old iterator/state machine, including random inputs and call orders.
 - L-0069 (1×, #1633): Ordering tests need ignoreArrayOrder=false and distinguishable per-element values; identical elements or update counts cannot detect reordering.
+- L-0126 (1×, #1834): When widening a condition with a new OR branch, keep the existing branch's test and add one for the new branch (shared helper or parameterized) so reverting either fails.
+- L-0127 (1×, #1835): Before adding an overload with a different reference parameter type, find callers passing literal null and cast them, or use a named factory method instead.
 
 ## Bot workflow
 - L-0070 (1×, log:2026-08-14): Keep diagnosis/plan phases read-only; defer file creation and edits to the author_tests/fix phases.
