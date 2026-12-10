@@ -453,6 +453,73 @@ public class MetadataParserTest {
         "Parsed struct metadata with various parenthesized types should handle all type parameters correctly.");
   }
 
+  /** Test parsing of STRUCT metadata with field COMMENT clauses containing delimiters. */
+  @Test
+  @DisplayName("parseStructMetadata should handle COMMENT clauses with commas and special chars")
+  public void testParseStructMetadata_WithComments() {
+    String metadata =
+            "STRUCT<"
+                    + "id: STRING NOT NULL COMMENT 'Unique item identifier', "
+                    + "tags: ARRAY<STRING> COMMENT 'Supported tags: alpha, beta, gamma', "
+                    + "threshold: INT COMMENT 'Must be > 0 and < 100 (inclusive)', "
+                    + "attributes: MAP<STRING, INT> NOT NULL COMMENT 'Key, value pairs'"
+                    + ">";
+    Map<String, String> expected = new LinkedHashMap<>();
+    expected.put("id", "STRING");
+    expected.put("tags", "ARRAY<STRING>");
+    expected.put("threshold", "INT");
+    expected.put("attributes", "MAP<STRING, INT>");
+
+    Map<String, String> actual = MetadataParser.parseStructMetadata(metadata);
+    assertEquals(
+            expected,
+            actual,
+            "Parsed struct metadata should ignore delimiters in comments and strip COMMENT clauses.");
+  }
+
+  /** Test parsing of STRUCT metadata with escaped quotes and backticks inside COMMENT clauses. */
+  @Test
+  @DisplayName("parseStructMetadata should handle escaped quotes in COMMENT clauses")
+  public void testParseStructMetadata_WithEscapedQuotesInComments() {
+    String metadata =
+            "STRUCT<"
+                    + "`user's,id`: INT NOT NULL COMMENT 'User\\'s ID, e.g. `123`, path\\\\dir', "
+                    + "note: STRING COMMENT 'SQL ''escaped'', quote'"
+                    + ">";
+    Map<String, String> expected = new LinkedHashMap<>();
+    expected.put("user's,id", "INT");
+    expected.put("note", "STRING");
+
+    Map<String, String> actual = MetadataParser.parseStructMetadata(metadata);
+    assertEquals(
+            expected,
+            actual,
+            "Parsed struct metadata should handle escaped quotes and backticks inside comments.");
+  }
+
+  /** Test parsing of nested STRUCT metadata where both inner and outer fields have COMMENTs. */
+  @Test
+  @DisplayName("parseStructMetadata should preserve inner STRUCT comments until inner parse")
+  public void testParseStructMetadata_NestedStructWithComments() {
+    String metadata =
+            "STRUCT<nested: STRUCT<a: INT NOT NULL COMMENT 'first, value', b: STRING COMMENT 'second value'>"
+                    + " NOT NULL COMMENT 'outer, comment', active: BOOLEAN COMMENT 'is active'>";
+
+    Map<String, String> outer = MetadataParser.parseStructMetadata(metadata);
+    assertEquals(
+            "STRUCT<a: INT COMMENT 'first, value', b: STRING COMMENT 'second value'>",
+            outer.get("nested"));
+    assertEquals("BOOLEAN", outer.get("active"));
+
+    Map<String, String> innerExpected = new LinkedHashMap<>();
+    innerExpected.put("a", "INT");
+    innerExpected.put("b", "STRING");
+    assertEquals(
+            innerExpected,
+            MetadataParser.parseStructMetadata(outer.get("nested")),
+            "Nested struct metadata should parse cleanly after outer comment is stripped.");
+  }
+
   @ParameterizedTest
   @CsvSource(
       delimiter = '|',

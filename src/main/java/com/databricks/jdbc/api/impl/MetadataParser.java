@@ -4,6 +4,7 @@ import com.databricks.jdbc.exception.DatabricksDriverException;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
@@ -298,34 +299,44 @@ public class MetadataParser {
   private static String[] splitFields(String metadata) {
     int angleBracketDepth = 0;
     int parenDepth = 0;
-    boolean quoted = false;
+    char quoteChar = 0;
     StringBuilder currentField = new StringBuilder();
     java.util.List<String> fields = new java.util.ArrayList<>();
 
     for (int index = 0; index < metadata.length(); index++) {
       char ch = metadata.charAt(index);
-      if (ch == '`') {
+      if (quoteChar != 0) {
         currentField.append(ch);
-        if (quoted && index + 1 < metadata.length() && metadata.charAt(index + 1) == '`') {
-          currentField.append('`');
-          index++;
-        } else {
-          quoted = !quoted;
+        // Single-quoted SQL comments escape quotes with '\'
+        if (quoteChar == '\'' && ch == '\\' && index + 1 < metadata.length()) {
+          currentField.append(metadata.charAt(++index));
+        } else if (ch == quoteChar) {
+          if (index + 1 < metadata.length() && metadata.charAt(index + 1) == quoteChar) {
+            currentField.append(quoteChar);
+            index++;
+          } else {
+            quoteChar = 0;
+          }
         }
         continue;
       }
-      if (!quoted && ch == '<') {
+      if (ch == '`' || ch == '\'') {
+        quoteChar = ch;
+        currentField.append(ch);
+        continue;
+      }
+      if (ch == '<') {
         angleBracketDepth++;
-      } else if (!quoted && ch == '>') {
+      } else if (ch == '>') {
         angleBracketDepth--;
-      } else if (!quoted && ch == '(') {
+      } else if (ch == '(') {
         parenDepth++;
-      } else if (!quoted && ch == ')') {
+      } else if (ch == ')') {
         parenDepth--;
       }
 
       // Only split on commas when we're at the top level (both depths are 0)
-      if (!quoted && ch == ',' && angleBracketDepth == 0 && parenDepth == 0) {
+      if (ch == ',' && angleBracketDepth == 0 && parenDepth == 0) {
         String field = currentField.toString().trim();
         fields.add(field);
         currentField.setLength(0);
@@ -384,13 +395,20 @@ public class MetadataParser {
     return Character.isLetterOrDigit(value) || value == '_';
   }
 
+  private static final Pattern TRAILING_COMMENT_PATTERN =
+      Pattern.compile("(?is)\\s+COMMENT\\s+'(?:\\\\.|''|[^'\\\\])*'$");
+
   /**
-   * Removes any "NOT NULL" constraints and trims the type name.
+   * Removes trailing "COMMENT '...'" clauses, "NOT NULL" constraints, and trims the type name.
    *
    * @param typeName the type name to clean
-   * @return the cleaned type name without "NOT NULL" constraints
+   * @return the cleaned type name
    */
   private static String cleanTypeName(String typeName) {
-    return typeName.replaceAll(" NOT NULL", "").trim();
+    String cleaned = typeName.trim();
+    if (cleaned.endsWith("'")) {
+      cleaned = TRAILING_COMMENT_PATTERN.matcher(cleaned).replaceFirst("").trim();
+    }
+    return cleaned.replaceAll(" NOT NULL", "").trim();
   }
 }
