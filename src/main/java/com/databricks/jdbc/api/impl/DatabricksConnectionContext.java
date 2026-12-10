@@ -559,7 +559,8 @@ public class DatabricksConnectionContext implements IDatabricksConnectionContext
 
     boolean useSea =
         DatabricksDriverFeatureFlagsContextFactory.getInstance(this)
-            .getBoolean(APC_SQL_EXEC_FLAG_NAME);
+                .getBoolean(APC_SQL_EXEC_FLAG_NAME)
+            || "0".equals(useThriftClient);
     if (useSea && "0".equals(useThriftClient) && "1".equals(explicitCatalogAsPattern)) {
       LOGGER.warn(
           "UseThriftClient=0 is set alongside the Thrift-only metadata param "
