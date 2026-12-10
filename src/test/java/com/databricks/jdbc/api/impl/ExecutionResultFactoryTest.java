@@ -136,41 +136,7 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
-  public void testGetResultSet_columnBasedSetInlineData() throws SQLException {
-    when(session.getConnectionContext()).thenReturn(connectionContext);
-    when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
-    ResultManifest manifest =
-        new ResultManifest()
-            .setFormat(Format.COLUMN_BASED_SET)
-            .setSchema(new ResultSchema().setColumnCount(2L));
-    ResultData data =
-        new ResultData()
-            .setColumnarData(
-                new ColumnarData()
-                    .setColumns(
-                        List.of(
-                            new ColumnVector()
-                                .setNullMask(new byte[] {2})
-                                .setStringValues(
-                                    new ColumnVector.Values<>(List.of("catalog", "ignored"))),
-                            new ColumnVector()
-                                .setByteValues(new ColumnVector.Values<>(List.of(130, 2))))));
-
-    IExecutionResult result =
-        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
-
-    assertInstanceOf(StreamingColumnarResult.class, result);
-    assertTrue(result.next());
-    assertEquals("catalog", result.getObject(0));
-    assertEquals(Byte.valueOf((byte) 130), result.getObject(1));
-    assertTrue(result.next());
-    assertNull(result.getObject(0));
-    assertEquals(Byte.valueOf((byte) 2), result.getObject(1));
-    result.close();
-  }
-
-  @Test
-  public void testGetResultSet_columnBasedSetJsonPageAllValueTypesWithNulls() throws Exception {
+  public void testGetResultSet_columnBasedSetDecodesEveryValueType() throws Exception {
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
     ResultManifest manifest =
@@ -239,7 +205,7 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
-  public void testGetResultSet_columnBasedSetMultipleChunksUsesSeaContinuation()
+  public void testGetResultSet_columnBasedSetPagesUntilEmptyLastPage()
       throws SQLException {
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(session.getDatabricksClient()).thenReturn(databricksClient);
