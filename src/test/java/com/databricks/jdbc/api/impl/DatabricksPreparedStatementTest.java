@@ -16,7 +16,6 @@ import static org.mockito.Mockito.when;
 
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.api.internal.IDatabricksSession;
-import com.databricks.jdbc.common.AllPurposeCluster;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.Warehouse;
 import com.databricks.jdbc.common.util.DatabricksTypeUtil;
@@ -206,59 +205,6 @@ public class DatabricksPreparedStatementTest {
     assertEquals(resultSet, newResultSet);
     statement.close();
     assertTrue(statement.isClosed());
-  }
-
-  @Test
-  public void testApcV10ExecuteBatchUsesNativeBatch() throws Exception {
-    IDatabricksConnectionContext context =
-        DatabricksConnectionContext.parse(
-            VALID_CLUSTER_URL + ";EnableNativeBatching=1", new Properties());
-    DatabricksConnection apcConnection = mock(DatabricksConnection.class);
-    IDatabricksSession apcSession = mock(IDatabricksSession.class);
-    AllPurposeCluster cluster = new AllPurposeCluster("9999999999999999", "9999999999999999999");
-    when(apcConnection.getConnectionContext()).thenReturn(context);
-    when(apcConnection.getSession()).thenReturn(apcSession);
-    when(apcSession.getSessionInfo())
-        .thenReturn(
-            ImmutableSessionInfo.builder()
-                .sessionId("session")
-                .computeResource(cluster)
-                .negotiatedProtocolVersion(ApcParameterCapabilities.NATIVE_BATCH_VERSION)
-                .build());
-    when(apcSession.getConnectionContext()).thenReturn(context);
-    when(apcSession.getComputeResource()).thenReturn(cluster);
-    when(apcSession.getDatabricksClient()).thenReturn(client);
-    String sql = "INSERT INTO target (id, name) VALUES (?, ?)";
-    @SuppressWarnings("unchecked")
-    ArgumentCaptor<List<BatchParameterSet>> parameterSetsCaptor =
-        ArgumentCaptor.forClass(List.class);
-    when(client.executeStatementBatch(
-            eq(sql),
-            eq(cluster),
-            parameterSetsCaptor.capture(),
-            eq(StatementType.UPDATE),
-            eq(apcSession),
-            any()))
-        .thenReturn(resultSet);
-    when(resultSet.getBatchUpdateCounts(2)).thenReturn(new long[] {1, 3});
-    DatabricksPreparedStatement statement = new DatabricksPreparedStatement(apcConnection, sql);
-    statement.setInt(1, 1);
-    statement.setString(2, "first");
-    statement.addBatch();
-    statement.setInt(1, 2);
-    statement.setString(2, "second");
-    statement.addBatch();
-
-    assertArrayEquals(new int[] {1, 3}, statement.executeBatch());
-
-    List<BatchParameterSet> parameterSets = parameterSetsCaptor.getValue();
-    assertEquals(2, parameterSets.size());
-    assertEquals(1, parameterSets.get(0).getParameterBindings().get(1).value());
-    assertEquals("first", parameterSets.get(0).getParameterBindings().get(2).value());
-    assertEquals(2, parameterSets.get(1).getParameterBindings().get(1).value());
-    assertEquals("second", parameterSets.get(1).getParameterBindings().get(2).value());
-    verify(client, never()).supportsNativeParameterBatching(any());
-    verify(client, never()).executeStatement(anyString(), any(), any(), any(), any(), any(), any());
   }
 
   @Test

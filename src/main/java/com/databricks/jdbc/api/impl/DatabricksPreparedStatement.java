@@ -129,9 +129,7 @@ public class DatabricksPreparedStatement extends DatabricksStatement implements 
             new PreparedStatementBatchExecutor.NativeBatchExecutor() {
               @Override
               public boolean isSupported() {
-                return ApcParameterCapabilities.isApcSea(connection.getSession())
-                    ? ApcParameterCapabilities.supportsNativeBatch(connection.getSession())
-                    : supportsNativeParameterBatching();
+                return supportsNativeParameterBatching();
               }
 
               @Override

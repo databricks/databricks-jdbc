@@ -306,19 +306,6 @@ class PreparedStatementBatchExecutorTest {
   }
 
   @Test
-  void supportManyParametersKeepsNativeBindingsForIndividualExecution() throws Exception {
-    List<BatchParameterSet> batch = createBatch(1);
-    when(statementExecutor.execute(eq(UPDATE_SQL), anyMap(), eq(StatementType.UPDATE), eq(false)))
-        .thenReturn(firstResultSet);
-    when(firstResultSet.getUpdateCount()).thenReturn(1L);
-
-    assertArrayEquals(new long[] {1}, newExecutor(UPDATE_SQL, true).executeBatch(batch));
-
-    verify(statementExecutor)
-        .execute(UPDATE_SQL, batch.get(0).getParameterBindings(), StatementType.UPDATE, false);
-  }
-
-  @Test
   void individualFailurePreservesEarlierCountAndMarksRemainingSetsFailed() throws Exception {
     setBatchedInsertsEnabled(false);
     when(statementExecutor.execute(eq(INSERT_SQL), anyMap(), eq(StatementType.UPDATE), eq(false)))

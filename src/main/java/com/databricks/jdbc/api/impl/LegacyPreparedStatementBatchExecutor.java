@@ -86,6 +86,7 @@ class LegacyPreparedStatementBatchExecutor {
       // Calculate how many rows we can fit in one chunk
       int parametersPerRow = insertInfo.getColumnCount();
       int maxRowsPerChunk;
+
       if (interpolateParameters) {
         // When parameter interpolation is enabled (supportManyParameters=1), there is no
         // parameter limit since values are interpolated directly into the SQL string.

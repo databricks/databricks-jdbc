@@ -34,6 +34,7 @@ import com.databricks.jdbc.exception.DatabricksTimeoutException;
 import com.databricks.jdbc.model.client.sqlexec.*;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementRequest;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementResponse;
+import com.databricks.jdbc.model.client.thrift.generated.TProtocolVersion;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.Disposition;
 import com.databricks.jdbc.model.core.Format;
@@ -540,18 +541,42 @@ public class DatabricksSdkClientTest {
     when(apiClient.execute(any(Request.class), eq(CreateSessionResponse.class)))
         .thenReturn(
             createSessionResponse()
-                .setNegotiatedProtocolVersion(ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION));
+                .setNegotiatedProtocolVersion(
+                    (long) TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V10.getValue()));
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    assertFalse(databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
 
-    ImmutableSessionInfo sessionInfo =
-        databricksSdkClient.createSession(allPurposeCluster, null, null, null);
+    databricksSdkClient.createSession(allPurposeCluster, null, null, null);
 
-    assertEquals(
-        ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION,
-        sessionInfo.negotiatedProtocolVersion());
+    assertTrue(databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
+  }
+
+  @ParameterizedTest
+  @CsvSource({",false", "42249,false", "42250,true", "42251,true"})
+  public void testApcNativeBatchCapabilityRequiresV10(Long protocolVersion, boolean expected)
+      throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(protocolVersion);
+
+    assertEquals(expected, databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
+  }
+
+  @Test
+  public void testApcNativeBatchCapabilityIgnoresSupportManyParameters() throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(
+            APC_JDBC_URL + ";supportManyParameters=1", new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(42250L);
+
+    assertTrue(databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
   }
 
   @Test
@@ -774,17 +799,12 @@ public class DatabricksSdkClientTest {
         DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(
+        (long) TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V8.getValue());
     IDatabricksSession session = mock(IDatabricksSession.class);
     when(session.getSessionId()).thenReturn(SESSION_ID);
     when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
     when(session.getConnectionContext()).thenReturn(connectionContext);
-    when(session.getSessionInfo())
-        .thenReturn(
-            ImmutableSessionInfo.builder()
-                .sessionId(SESSION_ID)
-                .computeResource(allPurposeCluster)
-                .negotiatedProtocolVersion(ApcParameterCapabilities.NATIVE_PARAMETERS_VERSION)
-                .build());
     when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
         .thenReturn(
             new ExecuteStatementResponse()
@@ -821,14 +841,9 @@ public class DatabricksSdkClientTest {
         DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(protocolVersion);
     IDatabricksSession session = mock(IDatabricksSession.class);
-    ImmutableSessionInfo.Builder sessionInfo =
-        ImmutableSessionInfo.builder().sessionId(SESSION_ID).computeResource(allPurposeCluster);
-    if (protocolVersion != null) {
-      sessionInfo.negotiatedProtocolVersion(protocolVersion);
-    }
     when(session.getSessionId()).thenReturn(SESSION_ID);
-    when(session.getSessionInfo()).thenReturn(sessionInfo.build());
     when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
@@ -1375,34 +1390,13 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testNativeBatchCapabilityWithoutSessionOnlyIncludesWarehouse() throws Exception {
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
-    DatabricksSdkClient databricksSdkClient =
-        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-
-    assertTrue(databricksSdkClient.supportsNativeParameterBatching(warehouse));
-    assertFalse(
-        databricksSdkClient.supportsNativeParameterBatching(
-            new AllPurposeCluster("org", "cluster")));
-  }
-
-  @Test
   public void testExecuteStatementBatchRejectsApcBeforeV10() throws Exception {
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-    IDatabricksSession session = mock(IDatabricksSession.class);
+    databricksSdkClient.setNegotiatedProtocolVersion(42249L);
     AllPurposeCluster cluster = new AllPurposeCluster("org", "cluster");
-    when(session.getSessionInfo())
-        .thenReturn(
-            ImmutableSessionInfo.builder()
-                .sessionId("session")
-                .computeResource(cluster)
-                .negotiatedProtocolVersion(42249L)
-                .build());
-    when(session.getConnectionContext()).thenReturn(connectionContext);
     List<BatchParameterSet> parameterSets =
         List.of(BatchParameterSet.from(Map.of(1, getSqlParam(1, 1, DatabricksTypeUtil.INT))));
 
@@ -1414,31 +1408,74 @@ public class DatabricksSdkClientTest {
                 cluster,
                 parameterSets,
                 StatementType.UPDATE,
-                session,
+                null,
                 null));
     verify(apiClient, never()).serialize(any());
   }
 
   @Test
-  public void testExecuteStatementBatchRejectsUnsupportedComputeResource() throws Exception {
+  public void testApcExecuteStatementBatchSendsParameterSets() throws Exception {
+    useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(42250L);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
     List<BatchParameterSet> parameterSets =
-        List.of(BatchParameterSet.from(Map.of(1, getSqlParam(1, 1, DatabricksTypeUtil.INT))));
+        List.of(
+            BatchParameterSet.from(
+                Map.of(
+                    1,
+                    getSqlParam(1, 1, DatabricksTypeUtil.INT),
+                    2,
+                    getSqlParam(2, "first", DatabricksTypeUtil.STRING))),
+            BatchParameterSet.from(
+                Map.of(
+                    1,
+                    getSqlParam(1, 2, DatabricksTypeUtil.INT),
+                    2,
+                    getSqlParam(2, "second", DatabricksTypeUtil.STRING))));
 
-    assertThrows(
-        com.databricks.jdbc.exception.DatabricksValidationException.class,
-        () ->
-            databricksSdkClient.executeStatementBatch(
-                "INSERT INTO target VALUES (?)",
-                mock(IDatabricksComputeResource.class),
-                parameterSets,
-                StatementType.UPDATE,
-                null,
-                null));
-    verify(apiClient, never()).serialize(any());
+    databricksSdkClient.executeStatementBatch(
+        "INSERT INTO target VALUES (?, ?)",
+        allPurposeCluster,
+        parameterSets,
+        StatementType.UPDATE,
+        session,
+        null);
+
+    ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
+    verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
+    Request transportRequest = transportCaptor.getValue();
+    assertApcComputeBody(transportRequest);
+    JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
+    assertEquals(SESSION_ID, body.path("session_id").asText());
+    JsonNode topLevelParameters = body.get("parameters");
+    assertTrue(topLevelParameters == null || topLevelParameters.isNull(), body.toString());
+    JsonNode sentSets = body.get("parameter_sets");
+    assertNotNull(sentSets, body.toString());
+    assertEquals(2, sentSets.size());
+    List<String> secondValues = new ArrayList<>();
+    for (JsonNode set : sentSets) {
+      JsonNode setParameters = set.get("parameters");
+      assertNotNull(setParameters, set.toString());
+      assertEquals(2, setParameters.size());
+      for (JsonNode parameter : setParameters) {
+        if (parameter.path("ordinal").asInt() == 1) {
+          secondValues.add(parameter.path("value").asText());
+        }
+      }
+    }
+    assertEquals(List.of("first", "second"), secondValues);
   }
 
   @Test
