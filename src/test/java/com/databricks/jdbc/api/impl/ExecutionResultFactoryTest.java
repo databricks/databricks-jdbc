@@ -205,8 +205,7 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
-  public void testGetResultSet_columnBasedSetPagesUntilEmptyLastPage()
-      throws SQLException {
+  public void testGetResultSet_columnBasedSetPagesUntilEmptyLastPage() throws SQLException {
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(session.getDatabricksClient()).thenReturn(databricksClient);
     when(connectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
