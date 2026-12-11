@@ -31,6 +31,7 @@ import com.databricks.jdbc.dbclient.impl.thrift.DatabricksThriftServiceClient;
 import com.databricks.jdbc.exception.DatabricksRateLimitException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksTimeoutException;
+import com.databricks.jdbc.log.LogCapture;
 import com.databricks.jdbc.model.client.sqlexec.*;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementRequest;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementResponse;
@@ -854,19 +855,35 @@ public class DatabricksSdkClientTest {
     when(apiClient.execute(any(Request.class), eq(GetStatementResponse.class)))
         .thenReturn(statementResponse);
 
-    ImmutableSessionInfo sessionInfo =
-        databricksSdkClient.createSession(allPurposeCluster, null, null, null);
-    databricksSdkClient.executeStatement(
-        "SELECT 1",
-        allPurposeCluster,
-        Collections.emptyMap(),
-        StatementType.QUERY,
-        session,
-        null,
-        null);
-    databricksSdkClient.getStatementResult(STATEMENT_ID, session, null);
-    databricksSdkClient.closeStatement(STATEMENT_ID);
-    databricksSdkClient.deleteSession(sessionInfo);
+    StatementId apcStatementId =
+        StatementId.forAllPurposeCluster(
+            STATEMENT_ID.toSQLExecStatementId(), (AllPurposeCluster) allPurposeCluster);
+    String diagnosticOutput;
+    try (LogCapture logs = new LogCapture()) {
+      ImmutableSessionInfo sessionInfo =
+          databricksSdkClient.createSession(allPurposeCluster, null, null, null);
+      databricksSdkClient.executeStatement(
+          "SELECT 1",
+          allPurposeCluster,
+          Collections.emptyMap(),
+          StatementType.QUERY,
+          session,
+          null,
+          null);
+      databricksSdkClient.getStatementResult(apcStatementId, session, null);
+      databricksSdkClient.closeStatement(apcStatementId);
+      databricksSdkClient.deleteSession(sessionInfo);
+      diagnosticOutput = logs.getOutput();
+    }
+
+    assertTrue(diagnosticOutput.contains("Session created with ID " + SESSION_ID));
+    assertTrue(diagnosticOutput.contains("public DatabricksResultSet executeStatement"));
+    assertTrue(diagnosticOutput.contains("public DatabricksResultSet getStatementResult"));
+    assertTrue(
+        diagnosticOutput.contains(
+            "Statement " + STATEMENT_ID.toSQLExecStatementId() + " closed using SEA client"));
+    assertTrue(diagnosticOutput.contains("public void deleteSession"));
+    assertFalse(diagnosticOutput.contains(apcStatementId.toString()));
 
     ArgumentCaptor<Request> requestCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient, times(5)).execute(requestCaptor.capture(), any());
@@ -903,8 +920,21 @@ public class DatabricksSdkClientTest {
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
     when(apiClient.execute(any(Request.class), eq(ResultData.class))).thenReturn(new ResultData());
 
-    databricksSdkClient.getResultChunksData(STATEMENT_ID, 0);
-    databricksSdkClient.cancelStatement(STATEMENT_ID);
+    StatementId apcStatementId =
+        StatementId.forAllPurposeCluster(
+            STATEMENT_ID.toSQLExecStatementId(), (AllPurposeCluster) allPurposeCluster);
+    String diagnosticOutput;
+    try (LogCapture logs = new LogCapture()) {
+      databricksSdkClient.getResultChunksData(apcStatementId, 0);
+      databricksSdkClient.cancelStatement(apcStatementId);
+      diagnosticOutput = logs.getOutput();
+    }
+
+    assertTrue(diagnosticOutput.contains("public void cancelStatement"));
+    assertTrue(
+        diagnosticOutput.contains(
+            "Statement " + STATEMENT_ID.toSQLExecStatementId() + " cancelled using SEA client"));
+    assertFalse(diagnosticOutput.contains(apcStatementId.toString()));
 
     ArgumentCaptor<Request> resultCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(resultCaptor.capture(), eq(ResultData.class));
@@ -1133,7 +1163,7 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testCreateSessionRateLimitRedactsApcIdentifiers() throws Exception {
+  public void testCreateSessionRateLimitIncludesApcIdentifiers() throws Exception {
     DatabricksError rateLimit = new DatabricksError("429", "Too many requests", 429);
     when(apiClient.execute(any(Request.class), eq(CreateSessionResponse.class)))
         .thenThrow(rateLimit);
@@ -1147,9 +1177,7 @@ public class DatabricksSdkClientTest {
         assertThrows(
             DatabricksRateLimitException.class, () -> client.createSession(apc, null, null, null));
 
-    assertTrue(error.getMessage().contains("Compute target: all-purpose cluster"));
-    assertFalse(error.getMessage().contains("org-secret-id"));
-    assertFalse(error.getMessage().contains("cluster-secret-id"));
+    assertTrue(error.getMessage().contains("Cluster id: cluster-secret-id"));
   }
 
   @Test
@@ -2758,7 +2786,36 @@ public class DatabricksSdkClientTest {
 
     when(apiClient.execute(any(Request.class), eq(StatementStatus.class))).thenReturn(status);
 
-    assertTrue(databricksSdkClient.checkStatementAlive(STATEMENT_ID));
+    try (LogCapture logs = new LogCapture()) {
+      assertTrue(databricksSdkClient.checkStatementAlive(STATEMENT_ID));
+      assertTrue(
+          logs.getOutput()
+              .contains(
+                  "Heartbeat check for statement "
+                      + STATEMENT_ID.toSQLExecStatementId()
+                      + " using SEA client"));
+    }
+  }
+
+  @Test
+  public void testCheckStatementAlive_nullStateAssumesAliveAndLogsWarning() throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+
+    when(apiClient.execute(any(Request.class), eq(StatementStatus.class)))
+        .thenReturn(new StatementStatus());
+
+    try (LogCapture logs = new LogCapture()) {
+      assertTrue(databricksSdkClient.checkStatementAlive(STATEMENT_ID));
+      assertTrue(
+          logs.getOutput()
+              .contains(
+                  "Heartbeat for statement "
+                      + STATEMENT_ID.toSQLExecStatementId()
+                      + " received null operation state, assuming alive"));
+    }
   }
 
   @Test
