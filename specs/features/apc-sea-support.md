@@ -159,7 +159,8 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   serializes a bound value's type name and string value without a complex-type check.
   - `DatabricksSdkClient` logs `computeResource.toString()` during execution, and
   `AllPurposeCluster.toString()` and `DatabricksSession.toString()` include org and cluster ids.
-  APC SEA diagnostics must avoid those raw identifiers.
+  APC SEA diagnostics must preserve the same compute-resource detail as APC Thrift rather than
+  replacing those identifiers with an APC-only redacted label.
   - `ArrowResult.convertToChunkLinkFetchResult` already derives external-link
   continuation from the final link; APC paging must preserve that behavior while adding its
   compute query field and testing a multi-link page followed by another page.
@@ -324,8 +325,9 @@ the connection to Thrift. The warehouse-only Reyden KP001 Thrift→SEA recovery 
 an APC routing decision either.
 - R8: APC connections preserve the existing generic telemetry and logging behavior used by
 non-APC connections. APC SEA diagnostics, including existing execute logs and session
-stringification, must not print org/cluster ids or compound session/statement ids; use a redacted
-compute-type label instead. No APC-only routing event or routing-reason field is required.
+stringification, use `AllPurposeCluster.toString()` like APC Thrift and may print org/cluster ids.
+They must not print credentials or compound session/statement ids. No APC-only routing event or
+routing-reason field is required.
 - R9: `IDatabricksComputeResource` handling in `DatabricksSdkClient`, `SessionId`, and
 `StatementId` is type-safe — no unchecked cast to `Warehouse`. `ImmutableSessionInfo` records the
 client type, and `SessionId.create` dispatches on it rather than compute-resource class. New APC
@@ -535,8 +537,9 @@ GIVEN APC was routed to Thrift and OpenSession returns KP001 THEN the warehouse-
 does not switch it to SEA, regardless of whether the APC flag was off or Arrow was unavailable.
 - AC10: GIVEN APC and non-APC connections WHEN existing generic telemetry and logging paths run
 THEN APC preserves their current behavior without requiring a new routing event or APC-only
-routing fields. Captured APC SEA logs and session stringification contain no raw org id, cluster
-id, or compound session/statement id.
+routing fields. Captured APC SEA logs and session stringification use the same APC
+compute-resource representation as APC Thrift, including org and cluster ids, and contain no
+credentials or compound session/statement ids.
 - AC11: GIVEN standard and Real-time SQL warehouse connections WHEN CreateSession, execute,
 poll, fetch, cancel, close, and TerminateSession run THEN serialized request bodies, URLs, and
 headers match pre-change fixtures, including warehouse `realtimeSession` behavior.
@@ -830,10 +833,11 @@ propagate without fallback.
    existing warehouse KP001 Thrift→SEA recovery to warehouses so an APC choice of Thrift stays
    on Thrift.
 10. Preserve the existing generic telemetry and logging behavior used by non-APC connections.
-    Audit existing APC SEA execute logs and `DatabricksSession.toString()` for raw
-    org/cluster ids and compound identifiers; replace those diagnostics with a redacted compute
-    label and assert the captured output contains neither id. Keep the ordinary JDBC User-Agent
-    unchanged; request paths distinguish APC from warehouse traffic.
+    Make APC SEA execute logs and `DatabricksSession.toString()` use the same
+    `AllPurposeCluster.toString()` compute representation as APC Thrift. Assert that diagnostics
+    may contain org/cluster ids but contain neither credentials nor compound session/statement
+    ids. Keep the ordinary JDBC User-Agent unchanged; request paths distinguish APC from
+    warehouse traffic.
 
 ### Affected Components
 
@@ -953,8 +957,9 @@ serialized-request coverage of every call.
   CloudFetch URLs and headers in AC14.
 - Accidentally changing warehouse request bodies — mitigated by AC11 regression tests with
 serialized-body assertions.
-- Existing APC compute stringification exposes org and cluster ids in execute and session logs;
-  AC10 requires captured-log redaction assertions across those paths.
+- APC SEA execute logs currently replace the compute resource with a redacted label while APC
+  Thrift and session diagnostics stringify the full compute resource; AC10 requires parity across
+  those paths without exposing credentials or compound identifiers.
 - Server-side routing disablement causes visible connection failures until the cached client flag
 refreshes; mitigate with flag sequencing and the existing generic connection-error telemetry.
 - Execution polling with `GET /statements/{id}` may fetch first-chunk data repeatedly; AC27
@@ -1113,9 +1118,9 @@ implementation review; its completion includes external dogfood gates.
   fixtures; add any missing union type-name mapping needed to preserve that parity (R13; AC16).
 - [ ] T15: Preserve existing generic non-APC telemetry and logging behavior. Audit existing
   `DatabricksSdkClient` execute logs,
-  `DatabricksSession.toString()`, and failure diagnostics for raw APC org/cluster ids and compound
-  identifiers; replace them with redacted compute labels and add captured-log
-  assertions (R8; AC10, AC25).
+  `DatabricksSession.toString()`, and failure diagnostics; use the same APC compute-resource
+  representation as Thrift and add captured-log assertions that credentials and compound
+  identifiers remain absent (R8; AC10, AC25).
 - [ ] T16: In the final APC-enabling JDBC PR, add the user-visible `NEXT_CHANGELOG.md` entry.
 - [ ] T17: (universe, SAFE flag creation only) Create the APC sub-flag under
   `databricks.partnerplatform.clientConfigsFeatureFlags`, default off; verify its name, parent

@@ -355,13 +355,14 @@ public class DatabricksSessionTest {
   }
 
   @Test
-  public void testClusterSessionToStringRedactsComputeIdentifiers() throws SQLException {
+  public void testClusterSessionToStringIncludesComputeIdentifiers() throws SQLException {
     setupCluster();
     DatabricksSession session = new DatabricksSession(connectionContext, thriftClient);
     session.open();
 
     assertEquals(
-        "DatabricksSession[compute='all-purpose cluster', catalog='field_demos', schema='ossjdbc',"
+        "DatabricksSession[compute='AllPurpose cluster with clusterId {9999999999999999999} and"
+            + " orgId {9999999999999999}', catalog='field_demos', schema='ossjdbc',"
             + " sessionID='session_id']",
         session.toString());
   }

@@ -1133,7 +1133,7 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testCreateSessionRateLimitRedactsApcIdentifiers() throws Exception {
+  public void testCreateSessionRateLimitIncludesApcIdentifiers() throws Exception {
     DatabricksError rateLimit = new DatabricksError("429", "Too many requests", 429);
     when(apiClient.execute(any(Request.class), eq(CreateSessionResponse.class)))
         .thenThrow(rateLimit);
@@ -1147,9 +1147,12 @@ public class DatabricksSdkClientTest {
         assertThrows(
             DatabricksRateLimitException.class, () -> client.createSession(apc, null, null, null));
 
-    assertTrue(error.getMessage().contains("Compute target: all-purpose cluster"));
-    assertFalse(error.getMessage().contains("org-secret-id"));
-    assertFalse(error.getMessage().contains("cluster-secret-id"));
+    assertTrue(
+        error
+            .getMessage()
+            .contains(
+                "Compute target: AllPurpose cluster with clusterId {cluster-secret-id} and orgId"
+                    + " {org-secret-id}"));
   }
 
   @Test
