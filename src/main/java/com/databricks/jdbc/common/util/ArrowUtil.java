@@ -18,7 +18,6 @@ import com.databricks.jdbc.model.client.thrift.generated.TSparkArrowBatch;
 import com.databricks.jdbc.model.client.thrift.generated.TTableSchema;
 import com.databricks.jdbc.model.core.ArrowBatch;
 import com.databricks.jdbc.model.core.ColumnInfo;
-import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -98,22 +97,6 @@ public final class ArrowUtil {
   }
 
   /**
-   * Gets the serialized Arrow schema for a SQL Execution API result manifest.
-   *
-   * <p>Arrow-based SQL Execution API results must include the exact wire schema.
-   */
-  public static byte[] getSerializedResultManifestSchema(ResultManifest manifest)
-      throws DatabricksParsingException {
-    if (manifest == null) {
-      throw arrowBatchError("missing manifest");
-    }
-    if (manifest.getArrowSchema() == null || manifest.getArrowSchema().length == 0) {
-      throw arrowBatchError("missing arrow_schema");
-    }
-    return manifest.getArrowSchema();
-  }
-
-  /**
    * Converts a Hive TTableSchema to an Arrow Schema.
    *
    * @param hiveSchema The Hive table schema from Thrift
@@ -148,7 +131,9 @@ public final class ArrowUtil {
   public static InputStream createArrowBatchByteStream(
       byte[] arrowSchema, List<ArrowBatch> arrowBatches) throws DatabricksParsingException {
     if (arrowSchema == null || arrowSchema.length == 0) {
-      throw arrowBatchError("missing arrow_schema");
+      throw new DatabricksParsingException(
+          "Cannot assemble native Arrow batches: missing arrow_schema",
+          DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR);
     }
     if (arrowBatches == null) {
       throw arrowBatchError("missing arrow_batches");

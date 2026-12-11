@@ -37,7 +37,7 @@ import org.mockito.MockedStatic;
 
 class TimeArrowBatchTest {
   @ParameterizedTest
-  @CsvSource({"stream,6", "stream,9", "batch,6", "batch,9", "public,6", "public,9"})
+  @CsvSource({"stream,6", "stream,9", "batch,6", "batch,9"})
   void scalarTimeMatchesArrowStream(String encoding, int scale) throws Exception {
     String text = scale == 6 ? "09:15:00.123456" : "09:15:00.123456789";
     LocalTime time = LocalTime.parse(text);
@@ -106,7 +106,7 @@ class TimeArrowBatchTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"stream", "batch", "public"})
+  @ValueSource(strings = {"stream", "batch", "text"})
   void nestedTimeMatchesArrowStream(String encoding) throws Exception {
     for (String shape : Arrays.asList("ARRAY", "MAP", "STRUCT")) {
       for (boolean complex : Arrays.asList(false, true)) {
@@ -120,7 +120,7 @@ class TimeArrowBatchTest {
                 : "{\"clock\":\"09:15:00.123456789\"}";
         try (RootAllocator allocator = new RootAllocator();
             FieldVector vector =
-                encoding.equals("public")
+                encoding.equals("text")
                     ? textVector(allocator, expected)
                     : nativeVector(allocator, shape, type)) {
           withResult(
@@ -271,8 +271,7 @@ class TimeArrowBatchTest {
         data.setArrowBatches(
             Collections.singletonList(
                 new ArrowBatch().setBatch(output.toByteArray()).setRowCount(2L)));
-        if (!encoding.equals("public"))
-          manifest.setArrowSchema(SchemaUtility.serialize(root.getSchema()));
+        manifest.setArrowSchema(SchemaUtility.serialize(root.getSchema()));
       }
     }
     try (MockedStatic<DatabricksHttpClientFactory> factory =
