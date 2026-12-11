@@ -177,8 +177,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
       throws DatabricksSQLException {
     // TODO (PECO-1460): Handle sessionConf in public session API
     boolean isApc = isAllPurposeCluster(computeResource);
-    // Do not log APC cluster or org identifiers.
-    String computeLabel = isApc ? computeResource.toString() : warehouseId(computeResource);
+    String computeLabel =
+        isApc
+            ? "Cluster id: " + ((AllPurposeCluster) computeResource).getClusterId()
+            : "Warehouse id: " + warehouseId(computeResource);
     LOGGER.debug(
         "public Session createSession(computeResource = {}, String catalog = {}, String schema ="
             + " {}, Map<String, String> sessionConf = {})",
@@ -235,9 +237,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
             String.format(
                 "createSession failed with HTTP %d (rate limit exceeded) after retries. "
                     + "%s, Error: %s",
-                HttpStatus.SC_TOO_MANY_REQUESTS,
-                (isApc ? "Compute target: " : "Warehouse id: ") + computeLabel,
-                e.getMessage());
+                HttpStatus.SC_TOO_MANY_REQUESTS, computeLabel, e.getMessage());
         LOGGER.warn(errorMessage, e);
         throw new DatabricksRateLimitException(errorMessage, e, HttpStatus.SC_TOO_MANY_REQUESTS);
       }
@@ -251,6 +251,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     negotiatedProtocolVersion = createSessionResponse.getNegotiatedProtocolVersion();
     String sessionId = createSessionResponse.getSessionId();
     DatabricksThreadContextHolder.setSessionId(sessionId);
+    LOGGER.debug("Session created with ID {}", sessionId);
     ImmutableSessionInfo.Builder sessionInfo =
         ImmutableSessionInfo.builder()
             .computeResource(computeResource)
@@ -668,6 +669,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
   @Override
   public boolean checkStatementAlive(StatementId typedStatementId) throws SQLException {
     String statementId = typedStatementId.toSQLExecStatementId();
+    LOGGER.debug("Heartbeat check for statement {} using SEA client", statementId);
     // Use lightweight /status endpoint (~100 bytes) instead of full GetStatement (~21KB)
     String statusPath = statementPath(typedStatementId) + "/status";
     try {
@@ -675,6 +677,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
       req.withHeaders(getHeaders("getStatementStatus"));
       StatementStatus status = apiClient.execute(req, StatementStatus.class);
       StatementState state = status.getState();
+      if (state == null) {
+        LOGGER.warn(
+            "Heartbeat for statement {} received null operation state, assuming alive",
+            statementId);
+      }
       // Terminal states mean the operation is no longer alive
       return state != StatementState.CANCELED
           && state != StatementState.CLOSED
@@ -697,6 +704,9 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setStatementId(typedStatementId);
     DatabricksThreadContextHolder.setSessionId(session.getSessionId());
     String statementId = typedStatementId.toSQLExecStatementId();
+    LOGGER.debug(
+        "public DatabricksResultSet getStatementResult(String statementId = {}) using SEA client",
+        statementId);
     BackendCompute backendCompute = backendComputeFor(typedStatementId);
     GetStatementRequest request = new GetStatementRequest().setStatementId(statementId);
     String getStatusPath = statementPath(typedStatementId);
@@ -771,6 +781,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       }
       req.withHeaders(getHeaders("closeStatement"));
       apiClient.execute(req, Void.class);
+      LOGGER.debug("Statement {} closed using SEA client", statementId);
     } catch (IOException e) {
       String errorMessage = "Error while processing the close statement request";
       LOGGER.error(errorMessage, e);
@@ -799,6 +810,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       Request req = new Request(Request.POST, path, body);
       req.withHeaders(getHeaders("cancelStatement"));
       apiClient.execute(req, Void.class);
+      LOGGER.debug("Statement {} cancelled using SEA client", statementId);
     } catch (IOException e) {
       String errorMessage = "Error while processing the cancel statement request";
       LOGGER.error(errorMessage, e);
@@ -813,7 +825,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setStatementId(typedStatementId);
     String statementId = typedStatementId.toSQLExecStatementId();
     LOGGER.debug(
-        "getResultChunks(statementId={}, chunkIndex={}) using SEA client", statementId, chunkIndex);
+        "getResultChunks(statementId={}, chunkIndex={}, rowOffset={}) using SEA client",
+        statementId,
+        chunkIndex,
+        chunkStartRowOffset);
     String path = statementPath(typedStatementId) + "/result/chunks/" + chunkIndex;
     BackendCompute backendCompute = backendComputeFor(typedStatementId);
     try {
