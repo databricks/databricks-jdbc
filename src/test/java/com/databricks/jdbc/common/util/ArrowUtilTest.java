@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.databricks.jdbc.exception.DatabricksParsingException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
-import com.databricks.jdbc.model.core.ResultManifest;
 import java.io.ByteArrayInputStream;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -38,13 +37,14 @@ public class ArrowUtilTest {
   }
 
   @Test
-  void testGetSerializedResultManifestSchemaRequiresArrowSchema() {
+  void testCreateArrowBatchByteStreamRequiresArrowBatches() {
     DatabricksParsingException exception =
         assertThrows(
             DatabricksParsingException.class,
-            () -> ArrowUtil.getSerializedResultManifestSchema(new ResultManifest()));
+            () -> ArrowUtil.createArrowBatchByteStream(new byte[] {1}, null));
 
-    assertTrue(exception.getMessage().contains("missing arrow_schema"));
+    assertTrue(exception.getMessage().contains("missing arrow_batches"));
+    assertEquals("INLINE_CHUNK_PARSING_ERROR", exception.getSQLState());
   }
 
   @Test

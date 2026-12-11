@@ -103,6 +103,32 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
+  public void testGetResultSet_nativeArrowBatchOmittedZeroColumnCount() throws SQLException {
+    when(connectionContext.getConnectionUuid()).thenReturn("sample-uuid");
+    lenient().when(connectionContext.getHttpMaxConnectionsPerRoute()).thenReturn(100);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    // Proto3 JSON omits a zero column_count, so a zero-column result arrives as "schema: {}".
+    ResultSchema schema = new ResultSchema();
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.ARROW_BATCH)
+            .setTotalChunkCount(1L)
+            .setTotalRowCount(0L)
+            .setArrowSchema(emptyArrowSchema())
+            .setSchema(schema);
+    ResultData data =
+        new ResultData().setArrowBatches(Collections.<ArrowBatch>emptyList()).setRowCount(0L);
+
+    IExecutionResult result =
+        ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
+
+    assertInstanceOf(ArrowResult.class, result);
+    assertEquals(0L, schema.getColumnCount());
+    assertFalse(result.next());
+    result.close();
+  }
+
+  @Test
   public void testGetResultSet_nativeArrowBatchRequiresSchema() {
     ResultData data =
         new ResultData().setArrowBatches(Collections.<ArrowBatch>emptyList()).setRowCount(0L);
