@@ -30,7 +30,7 @@ public class AllPurposeCluster implements IDatabricksComputeResource {
 
   @Override
   public String toString() {
-    return String.format("AllPurpose cluster with clusterId {%s} and orgId {%s}", clusterId, orgId);
+    return "all-purpose cluster";
   }
 
   @Override
