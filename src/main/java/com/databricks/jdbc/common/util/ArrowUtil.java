@@ -133,7 +133,9 @@ public final class ArrowUtil {
     if (arrowSchema == null || arrowSchema.length == 0) {
       throw new DatabricksParsingException(
           "Cannot assemble native Arrow batches: missing arrow_schema",
-          DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR);
+          null,
+          DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.name(),
+          DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.getCode());
     }
     if (arrowBatches == null) {
       throw arrowBatchError("missing arrow_batches");
