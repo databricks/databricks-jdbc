@@ -1402,6 +1402,36 @@ public class DatabricksSdkClientTest {
     assertTrue(requestJson.get("row_limit").isNull());
   }
 
+  // SEA accepts row_limit in [0, 2147483647]; above that the limit is enforced client-side only.
+  @ParameterizedTest(name = "largeMaxRows={0}, sent={1}")
+  @CsvSource({
+    "0, false",
+    "500, true",
+    "2147483647, true",
+    "2147483648, false",
+    "4294967796, false"
+  })
+  public void testRowLimitUsesLargeMaxRows(long largeMaxRows, boolean sent) throws Exception {
+    setupClientMocks(false, true, INITIAL_SESSION_VERSION, UPDATED_SESSION_VERSION);
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    DatabricksConnection connection =
+        new DatabricksConnection(connectionContext, databricksSdkClient);
+    connection.open();
+    DatabricksStatement statement = new DatabricksStatement(connection);
+    statement.setLargeMaxRows(largeMaxRows);
+
+    databricksSdkClient.executeStatementAsync(
+        STATEMENT, warehouse, sqlParams, connection.getSession(), statement);
+
+    ArgumentCaptor<ExecuteStatementRequest> captor =
+        ArgumentCaptor.forClass(ExecuteStatementRequest.class);
+    verify(apiClient, atLeastOnce()).serialize(captor.capture());
+    assertEquals(sent ? Long.valueOf(largeMaxRows) : null, captor.getValue().getRowLimit());
+  }
+
   @Test
   public void testExecuteStatementAsyncSendsButDoesNotUpdateSessionVersion() throws Exception {
     setupClientMocks(false, true, INITIAL_SESSION_VERSION, UPDATED_SESSION_VERSION);
