@@ -360,11 +360,10 @@ public class DatabricksSessionTest {
     DatabricksSession session = new DatabricksSession(connectionContext, thriftClient);
     session.open();
 
-    String description = session.toString();
-    assertTrue(description.contains("compute='AllPurposeCluster'"));
-    assertTrue(description.contains("sessionID='" + SESSION_ID + "'"));
-    assertFalse(description.contains("9999999999999999"));
-    assertFalse(description.contains("9999999999999999999"));
+    assertEquals(
+        "DatabricksSession[compute='all-purpose cluster', catalog='field_demos', schema='ossjdbc',"
+            + " sessionID='session_id']",
+        session.toString());
   }
 
   @Test
