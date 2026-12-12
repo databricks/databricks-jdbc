@@ -137,6 +137,13 @@ public final class ArrowUtil {
           DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.name(),
           DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.getCode());
     }
+    if (arrowBatches == null) {
+      throw new DatabricksParsingException(
+          "Cannot assemble native Arrow batches: missing arrow_batches",
+          null,
+          DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.name(),
+          DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.getCode());
+    }
     // Compose the existing byte arrays without copying them into one contiguous buffer.
     List<InputStream> parts = new ArrayList<>(arrowBatches.size() + 2);
     parts.add(new ByteArrayInputStream(arrowSchema));
