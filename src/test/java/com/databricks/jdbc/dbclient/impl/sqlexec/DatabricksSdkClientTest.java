@@ -54,6 +54,7 @@ import com.databricks.sdk.core.http.Response;
 import com.databricks.sdk.service.sql.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
 import java.io.IOException;
@@ -614,24 +615,39 @@ public class DatabricksSdkClientTest {
     }
   }
 
-  @Test
-  public void testApcCreateSessionPreservesResultDownloadOptOut() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"true,0,0", "true,0,1", "true,1,1", "false,0,1", "false,0,0", "false,1,1"})
+  public void testCreateSessionCloudFetchConfigs(boolean apc, int download, int bounded)
+      throws Exception {
     useRealJsonSerialization();
     setupSessionMocks();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
-            APC_JDBC_URL + "EnableQueryResultDownload=0;UseBoundedSeaApi=0;", new Properties());
+            (apc ? APC_JDBC_URL : JDBC_URL)
+                + "EnableQueryResultDownload="
+                + download
+                + ";UseBoundedSeaApi="
+                + bounded
+                + ";",
+            new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
 
-    databricksSdkClient.createSession(allPurposeCluster, null, null, Map.of("timezone", "UTC"));
+    databricksSdkClient.createSession(
+        apc ? allPurposeCluster : warehouse, null, null, Map.of("timezone", "UTC"));
 
     ArgumentCaptor<Request> createCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(createCaptor.capture(), eq(CreateSessionResponse.class));
     JsonNode sessionConfigs =
         new ObjectMapper().readTree(createCaptor.getValue().getBodyString()).path("session_confs");
-    assertEquals("false", sessionConfigs.path("can_cloud_download").asText());
-    assertEquals("UTC", sessionConfigs.path("timezone").asText());
+    ObjectNode expected = new ObjectMapper().createObjectNode().put("timezone", "UTC");
+    if (download == 0 && apc) {
+      expected.put("spark.thriftserver.cloudfetch.enabled", "false");
+      expected.put("spark.thriftserver.cloudStoreBasedRowSet.enabled", "false");
+    } else if (download == 0 && bounded == 1) {
+      expected.put("can_cloud_download", "false");
+    }
+    assertEquals(expected, sessionConfigs);
   }
 
   @ParameterizedTest(name = "cloudFetch={0}")
