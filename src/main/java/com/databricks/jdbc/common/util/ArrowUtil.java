@@ -137,9 +137,6 @@ public final class ArrowUtil {
           DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.name(),
           DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.getCode());
     }
-    if (arrowBatches == null) {
-      throw arrowBatchError("missing arrow_batches");
-    }
     // Compose the existing byte arrays without copying them into one contiguous buffer.
     List<InputStream> parts = new ArrayList<>(arrowBatches.size() + 2);
     parts.add(new ByteArrayInputStream(arrowSchema));
@@ -148,12 +145,6 @@ public final class ArrowUtil {
     }
     parts.add(new ByteArrayInputStream(ARROW_STREAM_END_MARKER));
     return new SequenceInputStream(Collections.enumeration(parts));
-  }
-
-  private static DatabricksParsingException arrowBatchError(String detail) {
-    return new DatabricksParsingException(
-        "Cannot assemble native Arrow batches: " + detail,
-        DatabricksDriverErrorCode.INLINE_CHUNK_PARSING_ERROR);
   }
 
   /**
