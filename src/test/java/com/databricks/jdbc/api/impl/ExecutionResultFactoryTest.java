@@ -270,6 +270,7 @@ public class ExecutionResultFactoryTest {
             .setFormat(Format.ARROW_BATCH)
             .setTotalChunkCount(1L)
             .setTotalRowCount(0L)
+            .setArrowSchema(emptyArrowSchema())
             .setSchema(new ResultSchema());
     ResultData data =
         new ResultData().setArrowBatches(Collections.<ArrowBatch>emptyList()).setRowCount(0L);
