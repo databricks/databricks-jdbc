@@ -34,6 +34,7 @@ import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementRequest;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementResponse;
 import com.databricks.jdbc.model.client.sqlexec.GetStatementResponse;
 import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsResp;
+import com.databricks.jdbc.model.client.thrift.generated.TProtocolVersion;
 import com.databricks.jdbc.model.core.ChunkLinkFetchResult;
 import com.databricks.jdbc.model.core.Disposition;
 import com.databricks.jdbc.model.core.ExternalLink;
@@ -81,6 +82,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
   private final ClientConfigurator clientConfigurator;
   private final String customerUserAgentSegment;
   private volatile ApiClient apiClient;
+  private Long negotiatedProtocolVersion;
 
   private static final class CreateSessionHttpRequest extends Request {
     boolean realtimeSession;
@@ -112,6 +114,15 @@ public class DatabricksSdkClient implements IDatabricksClient {
     this.customerUserAgentSegment =
         UserAgentManager.customerUserAgentSegment(connectionContext.getCustomerUserAgent());
     this.apiClient = apiClient;
+  }
+
+  @VisibleForTesting
+  void setNegotiatedProtocolVersion(Long negotiatedProtocolVersion) {
+    this.negotiatedProtocolVersion = negotiatedProtocolVersion;
+  }
+
+  private boolean negotiatedAtLeast(TProtocolVersion minimum) {
+    return negotiatedProtocolVersion != null && negotiatedProtocolVersion >= minimum.getValue();
   }
 
   private ApiClient newApiClient() {
@@ -230,6 +241,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       LOGGER.error(errorMessage, e);
       throw new DatabricksSQLException(errorMessage, e, DatabricksDriverErrorCode.SDK_CLIENT_ERROR);
     }
+    negotiatedProtocolVersion = createSessionResponse.getNegotiatedProtocolVersion();
     String sessionId = createSessionResponse.getSessionId();
     DatabricksThreadContextHolder.setSessionId(sessionId);
     ImmutableSessionInfo.Builder sessionInfo =
@@ -541,6 +553,9 @@ public class DatabricksSdkClient implements IDatabricksClient {
 
   @Override
   public boolean supportsNativeParameterBatching(IDatabricksComputeResource computeResource) {
+    if (computeResource instanceof AllPurposeCluster) {
+      return negotiatedAtLeast(TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V10);
+    }
     return computeResource instanceof Warehouse;
   }
 
@@ -559,7 +574,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
         computeLogLabel(computeResource));
     if (!supportsNativeParameterBatching(computeResource)) {
       throw new DatabricksValidationException(
-          "Native parameter batching is only supported on SQL warehouses");
+          "Native parameter batching requires a SQL warehouse or an APC SEA session negotiated at"
+              + " protocol V10 or later");
     }
     ExecuteStatementRequest request =
         getBatchRequest(
@@ -1061,8 +1077,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
             .setStatement(sql)
             .setDisposition(disposition)
             .setFormat(format)
-            .setResultCompression(compressionCodec)
-            .setParameters(parameterListItems);
+            .setResultCompression(compressionCodec);
+    if (!isApc || negotiatedAtLeast(TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V8)) {
+      request.setParameters(parameterListItems);
+    }
     if (isApc) {
       request.setSessionId(session.getSessionId()).setBackendCompute(backendCompute);
     } else if (!realtimeSession) {
