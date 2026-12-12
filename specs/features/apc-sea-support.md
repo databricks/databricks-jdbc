@@ -43,9 +43,9 @@ the batch flag `databricks.partnerplatform.clientConfigsFeatureFlags`
   `on_wait_timeout` ignored; `statements` (batch commands) unsupported; SQL text ≤ 16 MB.
   Non-OSS-JDBC clients are rejected.
   - Non-metadata results: `format=ARROW_BATCH` (bare Arrow record batches, no schema header).
-  Schema is reconstructed from `manifest.schema` (`ColumnInfo` with `type_text`/`type_json`);
-  `manifest.arrow_schema` and `total_byte_count` may be populated by current Reyder responses,
-  but the driver must also accept them empty. `total_chunk_count`, `chunks`, and
+  The Arrow schema message comes from `manifest.arrow_schema`, which the driver requires to be
+  non-empty; it is not reconstructed from `manifest.schema`. `total_byte_count` may be populated
+  by current Reyder responses, but the driver must also accept it empty. `total_chunk_count`, `chunks`, and
   `total_row_count` may be empty. Client fetches until `next_chunk_index` is empty;
   `GetResultData.chunk_index` is cosmetic and `row_offset` is the real offset.
   `GetStatementResult` may or may not include result data alongside the manifest.
@@ -369,9 +369,10 @@ decision. It terminates the saved APC target even if the flag changed after the 
 for synchronous execution with direct results and `0s` for asynchronous execution or when direct
 results are disabled. Reyder accepts `0s` as the SEA duration-string representation of zero; no
 APC-specific timeout override is needed.
-- R11: For APC `ARROW_BATCH` results, the driver uses a non-empty `manifest.arrow_schema` when
-provided. Otherwise it serializes `manifest.schema` into an Arrow schema using the same physical
-type mappings as the APC Thrift fallback. `total_byte_count` does not change decoding or paging.
+- R11: For APC `ARROW_BATCH` results, the driver prepends the `manifest.arrow_schema` message to
+the bare record batches. A missing or empty `arrow_schema` fails decoding with
+`ARROW_SCHEMA_PARSING_ERROR`; the driver does not serialize `manifest.schema` as a fallback.
+`total_byte_count` does not change decoding or paging.
 - R12: APC result fetching pages by `next_chunk_index` and `row_offset`, never relies on
 `total_chunk_count`, `chunks`, or `total_row_count`, and accepts a `GetStatementResult`
 response with or without inline result data. For inline `arrow_batches`, advance `row_offset`
@@ -444,10 +445,11 @@ preserve the driver's ordinary User-Agent unchanged.
 - Q7: For `ARROW_BATCH`, can `type_text`/`type_json` in `manifest.schema` reconstruct every Arrow
 type the driver needs (nested, interval, geospatial, decimal), or does the driver need Reyder
 to also populate `arrow_schema`?
-A7: The driver implementation must prove lossless reconstruction through AC13 for the complete
-type matrix. If any listed type cannot be reconstructed from `type_text`/`type_json`, APC SEA
-release is blocked until Reyder populates `arrow_schema` (and the driver consumes it); the driver
-must not silently coerce the type or switch an established connection to Thrift.
+A7: The driver consumes the server-provided `arrow_schema` and does not reconstruct it from
+`type_text`/`type_json`. APC SEA release requires Reyder to populate `arrow_schema` for every
+`ARROW_BATCH` result; AC13 verifies the complete type matrix. When it is missing, the driver
+fails with `ARROW_SCHEMA_PARSING_ERROR` and must not silently coerce the type or switch an
+established connection to Thrift.
 - Q8: Should APC share `enableSqlExecForJdbc` (already 100% ON) or get its own client-config
 flag?
 A8: Its own flag, so APC ramps from 0% independently and can be rolled back without touching
@@ -628,11 +630,11 @@ headers match pre-change fixtures, including warehouse `realtimeSession` behavio
 THEN `wait_timeout` is unset and `0s` respectively, Reyder accepts both request shapes, and
 `statements` is never sent. GIVEN an asynchronous APC execution with direct results enabled WHEN
 the request is captured THEN `wait_timeout` is `0s`, not an omitted or nonzero duration.
-- AC13: GIVEN an APC `ARROW_BATCH` response with empty `arrow_schema` and a `manifest.schema`
-containing primitive, decimal, array, map, struct, interval, geography, geometry, timestamp,
-timestamp_ntz, and variant columns WHEN the ResultSet is read THEN values and
-`ResultSetMetaData` match the same query over Thrift. The same rows and metadata result when
-`arrow_schema` and `total_byte_count` are populated.
+- AC13: GIVEN an APC `ARROW_BATCH` response with a populated `arrow_schema` and a
+`manifest.schema` containing primitive, decimal, array, map, struct, interval, geography,
+geometry, timestamp, timestamp_ntz, and variant columns WHEN the ResultSet is read THEN values
+and `ResultSetMetaData` match the same query over Thrift, with or without `total_byte_count`.
+GIVEN a missing or empty `arrow_schema` THEN decoding fails with `ARROW_SCHEMA_PARSING_ERROR`.
 - AC14: GIVEN an APC result with empty `total_chunk_count`/`total_row_count` spread across
 several chunks WHEN the ResultSet is iterated THEN the driver fetches with `row_offset` starting
 at zero and advancing by the sum of inline `arrow_batches.row_count` values on each page until
@@ -857,9 +859,8 @@ propagate without fallback.
    an explicit APC compute-type check, not `isBoundedSeaApiEnabled`. Gate the inline-only
    dogfood assertion on deployment of the external SC fix.
 5. APC result decoding: add `ArrowBatch { batch, row_count }` and repeated
-   `ResultData.arrow_batches` for inline chunks, plus an `ArrowBatchSchemaBuilder` that converts
-   `manifest.schema` (`type_text`/`type_json`) into an Arrow `Schema`. Decompress each LZ4 batch
-   payload first, then prepend the generated Arrow schema message to inline bare record batches
+   `ResultData.arrow_batches` for inline chunks. Decompress each LZ4 batch payload first, then
+   prepend the `manifest.arrow_schema` message (required; no `manifest.schema` fallback) to inline bare record batches
    in their original order for `PagedArrowChunkProvider`. CloudFetch external links already
    contain complete Arrow IPC streams; pass them unchanged to the existing stream reader. For
    APC, enter the streaming provider through an explicit compute-type check, never through
@@ -990,7 +991,7 @@ paths for APC (no new constants expected).
   the DELETE binding has no body.
 - `src/main/java/com/databricks/jdbc/dbclient/impl/sqlexec/DatabricksMetadataQueryClient.java` — APC metadata
 format/header, callable async metadata path, native-result decoder selection.
-- `src/main/java/com/databricks/jdbc/api/impl/arrow/` — `ArrowBatchSchemaBuilder`; schema prepend for bare
+- `src/main/java/com/databricks/jdbc/api/impl/arrow/` — `manifest.arrow_schema` prepend for bare
 `ARROW_BATCH` record batches; `row_offset` paging for APC.
 - `src/main/java/com/databricks/jdbc/api/impl/` — new `ColumnarDataResult` reader for
   `chunk.columnar_data`.
@@ -1037,9 +1038,8 @@ server reject new APC SEA calls without fallback—and does nothing for sessions
 Prefer the client flag for rollback; the driver caches client-config flags and refreshes them on
 the server-provided TTL (default 15 minutes,
 `DatabricksDriverFeatureFlagsContext`), so rollback is not instant.
-- Building the Arrow schema from `manifest.schema` may lose fidelity for nested, interval,
-geospatial, or decimal types (Q7) — mitigated by AC13 type-matrix tests against Thrift and, if
-needed, asking Reyder to populate `arrow_schema`.
+- Decoding depends on Reyder populating `arrow_schema` (Q7); a response without it fails with
+`ARROW_SCHEMA_PARSING_ERROR` — mitigated by AC13 type-matrix tests against Thrift.
 - The `columnar_data` reader is a new, alternate metadata path while Arrow IPC remains the
   primary/majority path. Keep it isolated and metadata-only, but select it per response rather
   than assuming all responses from a connection or DBR version use the same representation.
@@ -1209,8 +1209,8 @@ implementation review; its completion includes external dogfood gates.
   fake-service tests assert no request and the emitted unsupported-parameter error name/code.
   Record the error classification in the telemetry dashboard and automation taxonomy, or link an
   explicit maintainer request in the PR, and complete the telemetry-error PR section.
-- [ ] T10: Add `ArrowBatchSchemaBuilder` and prepend the built schema to inline bare record
-  batches after LZ4 decompression. Keep external-link payloads as complete Arrow IPC streams and
+- [ ] T10: Prepend the required `manifest.arrow_schema` message to inline bare record batches
+  after LZ4 decompression, failing with `ARROW_SCHEMA_PARSING_ERROR` when it is missing. Keep external-link payloads as complete Arrow IPC streams and
   use the existing CloudFetch reader without schema prepending. Add `ArrowBatch` and repeated
   `ResultData.arrow_batches` models, decoding all batches in each inline chunk in order using
   their `row_count`; do not expect APC inline data in `attachment`. Cover primitive, decimal, nested,
@@ -1315,4 +1315,4 @@ implementation review; its completion includes external dogfood gates.
   or SAFE configuration as appropriate), plus exact build/test commands and failures. Mark
   externally gated dogfood checks pending until the corresponding SC fix is deployed; retain their local test evidence.
   Verify warehouse request serialization, AC13 type matrix, and AC27 polling before calling the
-  JDBC stack release-ready; keep release blocked under Q7 if any required Arrow type is lossy.
+  JDBC stack release-ready; keep release blocked under Q7 if Reyder omits `arrow_schema` or any required Arrow type is lossy.
