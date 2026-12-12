@@ -107,15 +107,14 @@ public class ExecutionResultFactoryTest {
     when(connectionContext.getConnectionUuid()).thenReturn("sample-uuid");
     lenient().when(connectionContext.getHttpMaxConnectionsPerRoute()).thenReturn(100);
     when(session.getConnectionContext()).thenReturn(connectionContext);
-    // Proto3 JSON omits a zero column_count, so a zero-column result arrives as "schema: {}".
-    ResultSchema schema = new ResultSchema();
+    // Proto3 JSON serializes a zero-column schema as "schema: {}".
     ResultManifest manifest =
         new ResultManifest()
             .setFormat(Format.ARROW_BATCH)
             .setTotalChunkCount(1L)
             .setTotalRowCount(0L)
             .setArrowSchema(emptyArrowSchema())
-            .setSchema(schema);
+            .setSchema(new ResultSchema());
     ResultData data =
         new ResultData().setArrowBatches(Collections.<ArrowBatch>emptyList()).setRowCount(0L);
 
@@ -123,7 +122,7 @@ public class ExecutionResultFactoryTest {
         ExecutionResultFactory.getResultSet(data, manifest, STATEMENT_ID, session, parentStatement);
 
     assertInstanceOf(ArrowResult.class, result);
-    assertEquals(0L, schema.getColumnCount());
+    assertEquals(0L, manifest.getSchema().getColumnCount());
     assertFalse(result.next());
     result.close();
   }

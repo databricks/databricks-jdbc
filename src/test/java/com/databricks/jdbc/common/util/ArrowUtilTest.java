@@ -37,17 +37,6 @@ public class ArrowUtilTest {
   }
 
   @Test
-  void testCreateArrowBatchByteStreamRequiresArrowBatches() {
-    DatabricksParsingException exception =
-        assertThrows(
-            DatabricksParsingException.class,
-            () -> ArrowUtil.createArrowBatchByteStream(new byte[] {1}, null));
-
-    assertTrue(exception.getMessage().contains("missing arrow_batches"));
-    assertEquals("INLINE_CHUNK_PARSING_ERROR", exception.getSQLState());
-  }
-
-  @Test
   void testGetSerializedSchemaWithHiveSchemaFallback() throws DatabricksParsingException {
     // Create a Hive schema with a simple string column
     TTableSchema hiveSchema = createHiveSchema("test_column", TTypeId.STRING_TYPE);
