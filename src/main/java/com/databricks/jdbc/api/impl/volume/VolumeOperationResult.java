@@ -26,12 +26,14 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import org.apache.http.HttpEntity;
 import org.apache.http.entity.InputStreamEntity;
 
 /** Class to handle the result of a volume operation */
 public class VolumeOperationResult implements IExecutionResult {
   private static final JdbcLogger LOGGER = JdbcLoggerFactory.getLogger(VolumeOperationResult.class);
+  private static final long UNKNOWN_ROW_COUNT = -1L;
   private final IDatabricksSession session;
   private final IExecutionResult resultHandler;
   private final IDatabricksStatementInternal statement;
@@ -44,14 +46,18 @@ public class VolumeOperationResult implements IExecutionResult {
   private VolumeInputStream volumeInputStream = null;
   private long volumeStreamContentLength = -1L;
 
+  /**
+   * @param totalRows row count of the volume operation result, or null when the server does not
+   *     report one (SQL Execution API responses on all-purpose clusters omit it)
+   */
   public VolumeOperationResult(
-      long totalRows,
+      Long totalRows,
       long totalColumns,
       IDatabricksSession session,
       IExecutionResult resultHandler,
       IDatabricksStatementInternal statement)
       throws SQLException {
-    this.rowCount = totalRows;
+    this.rowCount = Objects.requireNonNullElse(totalRows, UNKNOWN_ROW_COUNT);
     this.columnCount = totalColumns;
     this.session = session;
     this.resultHandler = resultHandler;
@@ -71,7 +77,7 @@ public class VolumeOperationResult implements IExecutionResult {
       IDatabricksHttpClient httpClient,
       IDatabricksStatementInternal statement)
       throws SQLException {
-    this.rowCount = manifest.getTotalRowCount();
+    this.rowCount = Objects.requireNonNullElse(manifest.getTotalRowCount(), UNKNOWN_ROW_COUNT);
     this.columnCount = manifest.getSchema().getColumnCount();
     this.session = session;
     this.resultHandler = resultHandler;

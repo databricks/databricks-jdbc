@@ -15,6 +15,7 @@ import com.databricks.jdbc.dbclient.IDatabricksHttpClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksHttpException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
+import com.databricks.jdbc.exception.DatabricksVolumeOperationException;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.core.ResultSchema;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
@@ -653,6 +654,84 @@ public class VolumeOperationResultTest {
       assertEquals(
           "Volume operation status : ABORTED, Error message: Volume operation URL is not set",
           e.getMessage());
+    }
+  }
+
+  /** Thrift reports the row count of a volume operation; SQL Execution API results can omit it. */
+  static Stream<Arguments> rowCountOperationOutcomeGrid() {
+    Stream.Builder<Arguments> grid = Stream.builder();
+    for (Long rowCount : new Long[] {1L, null}) {
+      for (String operation : new String[] {"GET", "PUT", "REMOVE"}) {
+        grid.add(Arguments.of(rowCount, operation, 200, null));
+        grid.add(Arguments.of(rowCount, operation, 404, failureMessage(operation, 404)));
+        grid.add(Arguments.of(rowCount, operation, 403, failureMessage(operation, 403)));
+      }
+    }
+    return grid.build();
+  }
+
+  private static String failureMessage(String operation, int httpStatus) {
+    String detail;
+    if (operation.equals("GET")) {
+      detail = "Failed to download file";
+    } else if (operation.equals("PUT")) {
+      detail = "Failed to upload file with error code: " + httpStatus;
+    } else {
+      detail = "Failed to delete volume";
+    }
+    return "Volume operation status : FAILED, Error message: " + detail;
+  }
+
+  @ParameterizedTest
+  @MethodSource("rowCountOperationOutcomeGrid")
+  public void testVolumeOperationOutcomeIsIndependentOfReportedRowCount(
+      Long rowCount, String operation, int httpStatus, String expectedFailureMessage)
+      throws Exception {
+    setupCommonInteractions();
+    buildClientInfoProperties(Map.of(ENABLE_VOLUME_OPERATIONS.toLowerCase(), "1"));
+    ResultManifest manifest =
+        new ResultManifest()
+            .setIsVolumeOperation(true)
+            .setTotalRowCount(rowCount)
+            .setSchema(new ResultSchema().setColumnCount(4L));
+    when(resultHandler.getObject(0)).thenReturn(operation);
+    when(resultHandler.getObject(1)).thenReturn(PRESIGNED_URL);
+    when(httpResponse.getStatusLine()).thenReturn(mockedStatusLine);
+    when(mockedStatusLine.getStatusCode()).thenReturn(httpStatus);
+    File localFile = new File(operation.toLowerCase() + "VolFile_" + UUID.randomUUID() + ".csv");
+    try {
+      if (operation.equals("GET")) {
+        when(resultHandler.getObject(3)).thenReturn(localFile.getName());
+        when(mockHttpClient.execute(isA(HttpGet.class))).thenReturn(httpResponse);
+        if (httpStatus == 200) {
+          when(httpResponse.getEntity()).thenReturn(new StringEntity("test"));
+        }
+      } else if (operation.equals("PUT")) {
+        Files.writeString(localFile.toPath(), "test-put");
+        when(resultHandler.getObject(3)).thenReturn(localFile.getName());
+        when(mockHttpClient.execute(isA(HttpPut.class))).thenReturn(httpResponse);
+      } else {
+        when(resultHandler.getObject(3)).thenReturn(null);
+        when(mockHttpClient.execute(isA(HttpDelete.class))).thenReturn(httpResponse);
+      }
+
+      if (expectedFailureMessage == null) {
+        VolumeOperationResult result =
+            new VolumeOperationResult(manifest, session, resultHandler, mockHttpClient, statement);
+        assertTrue(result.next());
+        assertEquals("SUCCEEDED", result.getObject(0));
+      } else {
+        DatabricksVolumeOperationException e =
+            assertThrows(
+                DatabricksVolumeOperationException.class,
+                () ->
+                    new VolumeOperationResult(
+                        manifest, session, resultHandler, mockHttpClient, statement));
+        assertEquals(expectedFailureMessage, e.getMessage());
+        assertEquals("VOLUME_OPERATION_EXCEPTION", e.getSQLState());
+      }
+    } finally {
+      Files.deleteIfExists(localFile.toPath());
     }
   }
 

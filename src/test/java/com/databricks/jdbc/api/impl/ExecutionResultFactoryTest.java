@@ -362,6 +362,22 @@ public class ExecutionResultFactoryTest {
   }
 
   @Test
+  public void testGetResultSet_volumeOperationWithoutTotalRowCount() throws SQLException {
+    when(connectionContext.getConnectionUuid()).thenReturn("sample-uuid");
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setIsVolumeOperation(true)
+            .setFormat(Format.JSON_ARRAY)
+            .setSchema(new ResultSchema().setColumnCount(4L));
+    IExecutionResult result =
+        ExecutionResultFactory.getResultSet(
+            new ResultData(), manifest, STATEMENT_ID, session, parentStatement);
+
+    assertInstanceOf(VolumeOperationResult.class, result);
+  }
+
+  @Test
   public void testGetResultSet_thriftColumnar() throws SQLException {
     when(resultSetMetadataResp.getResultFormat()).thenReturn(TSparkRowSetType.COLUMN_BASED_SET);
     when(fetchResultsResp.getResultSetMetadata()).thenReturn(resultSetMetadataResp);
