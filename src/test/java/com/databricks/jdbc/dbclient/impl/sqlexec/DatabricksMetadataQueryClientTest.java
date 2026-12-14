@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1218,6 +1219,144 @@ public class DatabricksMetadataQueryClientTest {
             "listExportedKeys should throw for null table");
     assertEquals(EXECUTE_STATEMENT_FAILED.getCode(), exportedKeysError.getErrorCode());
     assertEquals(SYNTAX_OR_ACCESS_VIOLATION_SQLSTATE, exportedKeysError.getSQLState());
+  }
+
+  private enum KeyedMetadataCall {
+    PRIMARY_KEYS,
+    IMPORTED_KEYS,
+    EXPORTED_KEYS,
+    CROSS_REFERENCE
+  }
+
+  private DatabricksResultSet callKeyedMetadata(
+      KeyedMetadataCall call, String catalog, String schema, String table) throws SQLException {
+    DatabricksMetadataQueryClient metadataClient = new DatabricksMetadataQueryClient(mockClient);
+    switch (call) {
+      case PRIMARY_KEYS:
+        return metadataClient.listPrimaryKeys(session, catalog, schema, table);
+      case IMPORTED_KEYS:
+        return metadataClient.listImportedKeys(session, catalog, schema, table);
+      case EXPORTED_KEYS:
+        return metadataClient.listExportedKeys(session, catalog, schema, table);
+      default:
+        return metadataClient.listCrossReferences(
+            session, "parentCatalog", "parentSchema", "parentTable", catalog, schema, table);
+    }
+  }
+
+  /**
+   * Null-argument grid for key-based metadata when the session has no current catalog or schema.
+   * Each row expects either an empty result (null SQLState) or the SQLState of the thrown "Invalid
+   * argument" error, which is what the Thrift server returns for the same arguments.
+   */
+  private static Stream<Arguments> keyedMetadataNullArgumentParams() {
+    String noTableState = SYNTAX_OR_ACCESS_VIOLATION_SQLSTATE;
+    String noSchemaState = OPERATION_ERROR_SQLSTATE;
+    return Stream.of(
+        // null catalog: nothing to resolve it against, so the result is empty
+        Arguments.of(KeyedMetadataCall.PRIMARY_KEYS, null, TEST_SCHEMA, TEST_TABLE, null),
+        Arguments.of(KeyedMetadataCall.IMPORTED_KEYS, null, TEST_SCHEMA, TEST_TABLE, null),
+        Arguments.of(KeyedMetadataCall.EXPORTED_KEYS, null, TEST_SCHEMA, TEST_TABLE, null),
+        Arguments.of(KeyedMetadataCall.CROSS_REFERENCE, null, TEST_SCHEMA, TEST_TABLE, null),
+        // null catalog and null schema
+        Arguments.of(KeyedMetadataCall.PRIMARY_KEYS, null, null, TEST_TABLE, null),
+        Arguments.of(KeyedMetadataCall.IMPORTED_KEYS, null, null, TEST_TABLE, null),
+        Arguments.of(KeyedMetadataCall.EXPORTED_KEYS, null, null, TEST_TABLE, null),
+        Arguments.of(KeyedMetadataCall.CROSS_REFERENCE, null, null, TEST_TABLE, null),
+        // null schema with an explicit catalog
+        Arguments.of(KeyedMetadataCall.PRIMARY_KEYS, TEST_CATALOG, null, TEST_TABLE, noSchemaState),
+        Arguments.of(
+            KeyedMetadataCall.IMPORTED_KEYS, TEST_CATALOG, null, TEST_TABLE, noSchemaState),
+        Arguments.of(KeyedMetadataCall.EXPORTED_KEYS, TEST_CATALOG, null, TEST_TABLE, null),
+        Arguments.of(
+            KeyedMetadataCall.CROSS_REFERENCE, TEST_CATALOG, null, TEST_TABLE, noSchemaState),
+        // null table
+        Arguments.of(KeyedMetadataCall.PRIMARY_KEYS, TEST_CATALOG, TEST_SCHEMA, null, noTableState),
+        Arguments.of(
+            KeyedMetadataCall.IMPORTED_KEYS, TEST_CATALOG, TEST_SCHEMA, null, noTableState),
+        Arguments.of(
+            KeyedMetadataCall.EXPORTED_KEYS, TEST_CATALOG, TEST_SCHEMA, null, noTableState),
+        Arguments.of(KeyedMetadataCall.CROSS_REFERENCE, TEST_CATALOG, TEST_SCHEMA, null, null),
+        // all null
+        Arguments.of(KeyedMetadataCall.PRIMARY_KEYS, null, null, null, noTableState),
+        Arguments.of(KeyedMetadataCall.IMPORTED_KEYS, null, null, null, noTableState),
+        Arguments.of(KeyedMetadataCall.EXPORTED_KEYS, null, null, null, noTableState),
+        Arguments.of(KeyedMetadataCall.CROSS_REFERENCE, null, null, null, null));
+  }
+
+  @ParameterizedTest(name = "{0}({1}, {2}, {3}) -> {4}")
+  @MethodSource("keyedMetadataNullArgumentParams")
+  void testKeyedMetadataNullArguments_sessionWithoutCurrentCatalog(
+      KeyedMetadataCall call, String catalog, String schema, String table, String errorSqlState)
+      throws Exception {
+    lenient().when(session.getCurrentCatalogAndSchema()).thenReturn(new String[] {null, null});
+
+    if (errorSqlState != null) {
+      DatabricksSQLException error =
+          assertThrows(
+              DatabricksSQLException.class, () -> callKeyedMetadata(call, catalog, schema, table));
+      assertEquals(errorSqlState, error.getSQLState());
+    } else {
+      try (DatabricksResultSet result = callKeyedMetadata(call, catalog, schema, table)) {
+        assertFalse(result.next());
+      }
+    }
+  }
+
+  private static Stream<Arguments> keyedMetadataCurrentCatalogParams() {
+    String primaryKeys = "SHOW KEYS";
+    String foreignKeys = "SHOW FOREIGN KEYS";
+    return Stream.of(
+        Arguments.of(
+            KeyedMetadataCall.PRIMARY_KEYS,
+            TEST_SCHEMA,
+            primaryKeys
+                + " IN CATALOG `currentCatalog` IN SCHEMA `testSchema` IN TABLE `testTable`",
+            MetadataOperationType.GET_PRIMARY_KEYS),
+        Arguments.of(
+            KeyedMetadataCall.PRIMARY_KEYS,
+            null,
+            primaryKeys
+                + " IN CATALOG `currentCatalog` IN SCHEMA `currentSchema` IN TABLE `testTable`",
+            MetadataOperationType.GET_PRIMARY_KEYS),
+        Arguments.of(
+            KeyedMetadataCall.IMPORTED_KEYS,
+            TEST_SCHEMA,
+            foreignKeys
+                + " IN CATALOG `currentCatalog` IN SCHEMA `testSchema` IN TABLE `testTable`",
+            MetadataOperationType.GET_CROSS_REFERENCE),
+        Arguments.of(
+            KeyedMetadataCall.IMPORTED_KEYS,
+            null,
+            foreignKeys
+                + " IN CATALOG `currentCatalog` IN SCHEMA `currentSchema` IN TABLE `testTable`",
+            MetadataOperationType.GET_CROSS_REFERENCE));
+  }
+
+  /**
+   * A null catalog is resolved against the session, and a missing object yields an empty result.
+   */
+  @ParameterizedTest(name = "{0} schema={1}")
+  @MethodSource("keyedMetadataCurrentCatalogParams")
+  void testKeyedMetadataNullCatalog_resolvesAgainstCurrentCatalog(
+      KeyedMetadataCall call, String schema, String expectedSql, MetadataOperationType operation)
+      throws Exception {
+    when(session.getCurrentCatalogAndSchema())
+        .thenReturn(new String[] {"currentCatalog", "currentSchema"});
+    when(session.getComputeResource()).thenReturn(WAREHOUSE_COMPUTE);
+    when(mockClient.executeStatement(
+            eq(expectedSql),
+            eq(WAREHOUSE_COMPUTE),
+            any(),
+            eq(StatementType.METADATA),
+            eq(session),
+            any(),
+            eq(operation)))
+        .thenThrow(new DatabricksSQLException("not found", OBJECT_NOT_FOUND_SQL_STATE));
+
+    try (DatabricksResultSet result = callKeyedMetadata(call, null, schema, TEST_TABLE)) {
+      assertFalse(result.next());
+    }
   }
 
   @Test

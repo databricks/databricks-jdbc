@@ -348,6 +348,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
     catalog = autoFillCatalog(catalog, currentCatalog);
 
     String[] resolvedParams = resolveKeyBasedParams(catalog, schema, table, session);
+    if (resolvedParams == null) {
+      return metadataResultSetBuilder.getPrimaryKeysResult(new ArrayList<>());
+    }
     String resolvedCatalog = resolvedParams[0];
     String resolvedSchema = resolvedParams[1];
     String resolvedTable = resolvedParams[2];
@@ -384,6 +387,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
     catalog = autoFillCatalog(catalog, currentCatalog);
 
     String[] resolvedParams = resolveKeyBasedParams(catalog, schema, table, session);
+    if (resolvedParams == null) {
+      return metadataResultSetBuilder.getImportedKeys(new ArrayList<>());
+    }
     String resolvedCatalog = resolvedParams[0];
     String resolvedSchema = resolvedParams[1];
     String resolvedTable = resolvedParams[2];
@@ -465,6 +471,10 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
     String[] resolvedParentParams =
         resolveKeyBasedParams(parentCatalog, parentSchema, parentTable, session);
 
+    if (resolvedForeignParams == null || resolvedParentParams == null) {
+      return metadataResultSetBuilder.getCrossRefsResult(new ArrayList<>());
+    }
+
     String resolvedForeignCatalog = resolvedForeignParams[0];
     String resolvedForeignSchema = resolvedForeignParams[1];
     String resolvedForeignTable = resolvedForeignParams[2];
@@ -542,6 +552,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
    * (matching Thrift error behavior). When catalog is null, it is replaced with current_catalog and
    * (if schema is also null) schema is replaced with current_schema.
    *
+   * @return the resolved {catalog, schema, table}, or null when the session has no current catalog
+   *     or schema to resolve a null catalog against: the Thrift server answers that with an empty
+   *     result set, so callers must do the same
    * @throws DatabricksSQLException if table is null/empty, or schema is null with an explicit
    *     catalog
    */
@@ -577,16 +590,12 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
           DatabricksDriverErrorCode.EXECUTE_STATEMENT_FAILED);
     }
 
-    // Safety net: getCurrentCatalogAndSchema() returned null values
     if (catalog == null || schema == null) {
       LOGGER.debug(
           "resolveKeyBasedParams: could not resolve catalog or schema (catalog={}, schema={})",
           catalog,
           schema);
-      throw new DatabricksSQLException(
-          "Invalid argument: could not resolve catalog or schema",
-          OPERATION_ERROR_SQLSTATE,
-          DatabricksDriverErrorCode.EXECUTE_STATEMENT_FAILED);
+      return null;
     }
 
     return new String[] {catalog, schema, table};
