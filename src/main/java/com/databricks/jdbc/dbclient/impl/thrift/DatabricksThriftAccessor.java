@@ -914,7 +914,7 @@ final class DatabricksThriftAccessor {
     }
 
     if (statusResp.isSetOperationState() && isErrorOperationState(statusResp.getOperationState())) {
-      String serverError = enrichErrorMessage(statusResp.getStatus());
+      String serverError = enrichErrorMessage(statusResp);
       String errorMsg =
           String.format(
               "Operation failed with error: [%s] for statement [%s], with response [%s]",

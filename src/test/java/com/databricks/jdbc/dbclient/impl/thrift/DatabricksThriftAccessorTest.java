@@ -1453,6 +1453,96 @@ public class DatabricksThriftAccessorTest {
     assertEquals(EXECUTE_STATEMENT_FAILED.getCode(), e.getErrorCode());
   }
 
+  private static Stream<Arguments> operationStateErrorDetails() {
+    String responseError = "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t` cannot be found.";
+    String statusError = "status-level error";
+    return Stream.of(
+        // responseErrorMessage, statusErrorMessage, sqlState, expected error, expected sqlState
+        Arguments.of(responseError, null, "42P01", responseError, "42P01"),
+        Arguments.of(responseError, null, null, responseError, null),
+        Arguments.of(responseError, statusError, "42P01", responseError, "42P01"),
+        Arguments.of(null, statusError, "42000", statusError, "42000"),
+        Arguments.of("", null, "42000", "no error details from server", "42000"),
+        Arguments.of(null, null, null, "no error details from server", null));
+  }
+
+  @ParameterizedTest
+  @MethodSource("operationStateErrorDetails")
+  void testExecute_errorOperationStateSurfacesServerErrorDetails(
+      String responseErrorMessage,
+      String statusErrorMessage,
+      String sqlState,
+      String expectedError,
+      String expectedSqlState)
+      throws TException, SQLException, DatabricksValidationException {
+    setup(true);
+    TExecuteStatementReq request = new TExecuteStatementReq();
+    TExecuteStatementResp tExecuteStatementResp =
+        new TExecuteStatementResp()
+            .setOperationHandle(tOperationHandle)
+            .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS));
+    TStatus successStatus = new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS);
+    if (statusErrorMessage != null) {
+      successStatus.setErrorMessage(statusErrorMessage);
+    }
+    TGetOperationStatusResp errorResp =
+        new TGetOperationStatusResp()
+            .setStatus(successStatus)
+            .setOperationState(TOperationState.ERROR_STATE);
+    if (responseErrorMessage != null) {
+      errorResp.setErrorMessage(responseErrorMessage);
+    }
+    if (sqlState != null) {
+      errorResp.setSqlState(sqlState);
+    }
+
+    when(thriftClient.ExecuteStatement(request)).thenReturn(tExecuteStatementResp);
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class))).thenReturn(errorResp);
+    Statement statement = mock(Statement.class);
+    when(parentStatement.getStatement()).thenReturn(statement);
+    when(statement.getQueryTimeout()).thenReturn(0);
+
+    DatabricksSQLException e =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> accessor.execute(request, parentStatement, session, StatementType.SQL));
+    assertTrue(
+        e.getMessage().startsWith("Operation failed with error: [" + expectedError + "] for"),
+        e.getMessage());
+    assertEquals(expectedSqlState, e.getSQLState());
+    assertEquals(EXECUTE_STATEMENT_FAILED.getCode(), e.getErrorCode());
+  }
+
+  @Test
+  void testExecute_canceledOperationStateIgnoresResponseErrorMessage()
+      throws TException, SQLException, DatabricksValidationException {
+    setup(true);
+    TExecuteStatementReq request = new TExecuteStatementReq();
+    TExecuteStatementResp tExecuteStatementResp =
+        new TExecuteStatementResp()
+            .setOperationHandle(tOperationHandle)
+            .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS));
+    TGetOperationStatusResp canceledResp =
+        new TGetOperationStatusResp()
+            .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS))
+            .setOperationState(TOperationState.CANCELED_STATE)
+            .setErrorMessage("should not be surfaced");
+
+    when(thriftClient.ExecuteStatement(request)).thenReturn(tExecuteStatementResp);
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
+        .thenReturn(canceledResp);
+    Statement statement = mock(Statement.class);
+    when(parentStatement.getStatement()).thenReturn(statement);
+    when(statement.getQueryTimeout()).thenReturn(0);
+
+    DatabricksSQLException e =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> accessor.execute(request, parentStatement, session, StatementType.SQL));
+    assertTrue(e.getMessage().contains("was cancelled"), e.getMessage());
+    assertFalse(e.getMessage().contains("should not be surfaced"), e.getMessage());
+  }
+
   private static Stream<Arguments> metadataRpcs() {
     return Stream.of(
         Arguments.of(new TGetFunctionsReq(), new TGetFunctionsResp()),
