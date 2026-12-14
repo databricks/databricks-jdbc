@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -51,6 +52,21 @@ public class DatabricksStatement implements IDatabricksStatement, IDatabricksSta
   protected final DatabricksConnection connection;
   DatabricksResultSet resultSet;
   private volatile StatementId statementId; // volatile: cancel() reads from a different thread
+  // A single atomic snapshot prevents overlapping cancels from erasing one another's state.
+  private final AtomicReference<CancelState> cancelState = new AtomicReference<>();
+
+  private static final class CancelState {
+    final StatementId statementId;
+    final int inFlight;
+    final boolean confirmed;
+
+    CancelState(StatementId statementId, int inFlight, boolean confirmed) {
+      this.statementId = statementId;
+      this.inFlight = inFlight;
+      this.confirmed = confirmed;
+    }
+  }
+
   private boolean isClosed;
   private boolean closeOnCompletion;
   private boolean closing;
@@ -281,17 +297,54 @@ public class DatabricksStatement implements IDatabricksStatement, IDatabricksSta
     LOGGER.debug("public void cancel()");
     checkIfClosed();
 
+    // Read the id once so the heartbeat stop, the guard and the RPC below all target the same
+    // execution instead of re-reading the volatile field (another thread could replace it).
+    StatementId currentStatementId = statementId;
+
     // Stop heartbeat on cancel — server operation is being cancelled,
     // no point continuing to poll it
-    if (statementId != null) {
+    if (currentStatementId != null) {
       ResultHeartbeatManager mgr = connection.getHeartbeatManager();
       if (mgr != null) {
-        mgr.stopHeartbeat(statementId);
+        mgr.stopHeartbeat(currentStatementId);
       }
     }
 
-    if (statementId != null && !directResultsReceived && !serverOperationClosed) {
-      this.connection.getSession().getDatabricksClient().cancelStatement(statementId);
+    if (currentStatementId != null && !directResultsReceived && !serverOperationClosed) {
+      // Register before the RPC: the server may fail an in-flight fetch before the RPC returns.
+      CancelState registered =
+          cancelState.updateAndGet(
+              state -> {
+                if (state != null && state.statementId.equals(currentStatementId)) {
+                  return new CancelState(state.statementId, state.inFlight + 1, state.confirmed);
+                }
+                // A delayed cancel for an older execution must not replace a newer execution's
+                // state.
+                return currentStatementId.equals(statementId)
+                    ? new CancelState(currentStatementId, 1, false)
+                    : state;
+              });
+      // Only a cancel that incremented the in-flight count may decrement it; otherwise an
+      // unregistered cancel could drop a concurrent cancel's pending state.
+      final boolean ownsInFlightSlot =
+          registered != null && registered.statementId.equals(currentStatementId);
+      boolean cancelSent = false;
+      try {
+        this.connection.getSession().getDatabricksClient().cancelStatement(currentStatementId);
+        cancelSent = true;
+      } finally {
+        final boolean succeeded = cancelSent;
+        cancelState.updateAndGet(
+            state -> {
+              if (state == null || !state.statementId.equals(currentStatementId)) {
+                return state;
+              }
+              return new CancelState(
+                  state.statementId,
+                  ownsInFlightSlot ? state.inFlight - 1 : state.inFlight,
+                  state.confirmed || succeeded);
+            });
+      }
       DatabricksThreadContextHolder.clearStatementInfo();
     } else if (directResultsReceived || serverOperationClosed) {
       String warningMsg = "Statement's server operation was already closed; cancel has no effect.";
@@ -672,6 +725,24 @@ public class DatabricksStatement implements IDatabricksStatement, IDatabricksSta
   @Override
   public StatementId getStatementId() {
     return this.statementId;
+  }
+
+  @Override
+  public boolean isCancelRequested(StatementId statementId) {
+    CancelState state = cancelState.get();
+    return statementId != null
+        && state != null
+        && statementId.equals(state.statementId)
+        && (state.inFlight > 0 || state.confirmed);
+  }
+
+  @Override
+  public boolean isCancelConfirmed(StatementId statementId) {
+    CancelState state = cancelState.get();
+    return statementId != null
+        && state != null
+        && statementId.equals(state.statementId)
+        && state.confirmed;
   }
 
   @Override

@@ -1,6 +1,7 @@
 package com.databricks.jdbc.api.impl;
 
 import static com.databricks.jdbc.common.DatabricksJdbcConstants.EMPTY_STRING;
+import static com.databricks.jdbc.common.DatabricksJdbcConstants.OPERATION_CANCELLED_SQLSTATE;
 import static com.databricks.jdbc.common.util.DatabricksThriftUtil.getArrowMetadata;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.*;
 
@@ -401,6 +402,12 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
               + "For async execution, call getExecutionResult() first.",
           DatabricksDriverErrorCode.INVALID_STATE);
     }
+    // No rows are delivered after cancellation takes effect: surface the typed cancelled state
+    // (HY008) instead of a server error from a fetch racing the cancel.
+    if (parentStatement != null && parentStatement.isCancelConfirmed(statementId)) {
+      stopHeartbeat();
+      throw cancelledException(null);
+    }
     // Client-side maxRows truncation: stop before delegating to the underlying result
     // implementation when the limit has been reached. This is skipped during
     // getUpdateCount() internal iteration (countingUpdateRows) to avoid breaking DML
@@ -427,6 +434,15 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       // Stop heartbeat on iteration failure — prevents keeping the warehouse alive
       // for an abandoned ResultSet (up to 10 ticks × interval before self-stop).
       stopHeartbeat();
+      // A cancel that races an in-flight fetch surfaces as a server not-found (the operation is
+      // already cancelled server-side). When cancel was requested locally, report the typed
+      // cancelled state with the original failure as cause. An interrupted reader keeps its
+      // THREAD_INTERRUPTED_ERROR and interrupt flag instead.
+      if (parentStatement != null
+          && parentStatement.isCancelRequested(statementId)
+          && !Thread.currentThread().isInterrupted()) {
+        throw cancelledException(e);
+      }
       throw e;
     }
     // Only count rows for customer iteration, not internal DML counting
@@ -450,6 +466,25 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
       }
     }
     return hasNext;
+  }
+
+  /**
+   * Builds the typed cancelled exception for this result set's execution, matching the message,
+   * SQLState (HY008), error code (1008) and silent-telemetry contract of the client-side cancel
+   * paths. {@code cause} carries the underlying producer failure (e.g. the not-found error from a
+   * fetch that raced the cancel); may be null for a read that starts after cancellation.
+   */
+  private DatabricksSQLException cancelledException(Throwable cause) {
+    DatabricksSQLException exception =
+        new DatabricksSQLException(
+            String.format("Statement [%s] was cancelled", statementId.toSQLExecStatementId()),
+            OPERATION_CANCELLED_SQLSTATE,
+            DatabricksDriverErrorCode.EXECUTE_STATEMENT_CANCELLED,
+            true);
+    if (cause != null) {
+      exception.initCause(cause);
+    }
+    return exception;
   }
 
   @Override
