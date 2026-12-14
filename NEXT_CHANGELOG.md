@@ -39,6 +39,7 @@
 - Preserve the exact value and declared scale of DECIMAL values nested in ARRAY, STRUCT and MAP results, returning BigDecimal objects and JSON numbers instead of rounded strings.
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
+- `getPrimaryKeys`, `getImportedKeys` and `getCrossReference` on SQL Execution API sessions now return an empty result set, as the Thrift server does, when a null catalog cannot be resolved against the session's current catalog and schema (for example on older runtimes), instead of throwing.
 - `getConnectionId()` for Thrift sessions on SQL warehouses now returns a Thrift (`t|...`) connection ID instead of a SQL Execution API (`s|...`) ID, so `Driver.closeConnection` closes the session through the Thrift client that created it.
 
 ---
