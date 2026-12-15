@@ -425,24 +425,24 @@ public class ThriftStreamingProvider<T> implements AutoCloseable {
     // Process using type-safe generic processor
     StreamingBatch<T> batch = processor.processResponse(response, batchIndex, rowOffset);
 
-    // Update state
-    batches.put(batchIndex, batch);
+    // Publish the batch only after its metadata is visible to consumers. Otherwise a consumer can
+    // observe a terminal empty batch before endOfStreamReached and request one batch too many.
     batchesInMemory.incrementAndGet();
     highestFetchedBatchIndex.updateAndGet(cur -> Math.max(cur, batchIndex));
     totalRowsFetched.addAndGet(batch.getRowCount());
     nextRowOffset.addAndGet(batch.getRowCount());
-
-    LOGGER.debug(
-        "Batch {} ready: rows={}, hasMore={}",
-        batchIndex,
-        batch.getRowCount(),
-        batch.hasMoreRows());
 
     if (!batch.hasMoreRows()) {
       endOfStreamReached = true;
       LOGGER.debug("End of stream at batch {}", batchIndex);
     }
 
+    batches.put(batchIndex, batch);
+    LOGGER.debug(
+        "Batch {} ready: rows={}, hasMore={}",
+        batchIndex,
+        batch.getRowCount(),
+        batch.hasMoreRows());
     notifyBatchAvailable();
   }
 

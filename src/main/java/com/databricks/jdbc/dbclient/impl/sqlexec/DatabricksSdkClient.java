@@ -71,7 +71,6 @@ public class DatabricksSdkClient implements IDatabricksClient {
   private static final String SYNC_TIMEOUT_VALUE = "10s";
   private static final String ASYNC_TIMEOUT_VALUE = "0s";
   private static final String FAST_SESSION_EXECUTION_MODE = "FAST";
-  private static final String APC_LOG_LABEL = "all-purpose cluster";
   private static final String REALTIME_SESSION_HEADER = "x-databricks-rt-session";
   private static final String HEADER_METADATA_OPERATION_TYPE =
       "X-Databricks-Metadata-Operation-Type";
@@ -178,8 +177,8 @@ public class DatabricksSdkClient implements IDatabricksClient {
       throws DatabricksSQLException {
     // TODO (PECO-1460): Handle sessionConf in public session API
     boolean isApc = isAllPurposeCluster(computeResource);
-    // Do not log APC cluster or org identifiers.
-    String computeLabel = isApc ? APC_LOG_LABEL : warehouseId(computeResource);
+    String computeLabel =
+        isApc ? computeResource.toString() : "Warehouse id: " + warehouseId(computeResource);
     LOGGER.debug(
         "public Session createSession(computeResource = {}, String catalog = {}, String schema ="
             + " {}, Map<String, String> sessionConf = {})",
@@ -236,9 +235,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
             String.format(
                 "createSession failed with HTTP %d (rate limit exceeded) after retries. "
                     + "%s, Error: %s",
-                HttpStatus.SC_TOO_MANY_REQUESTS,
-                isApc ? "Compute target: " + APC_LOG_LABEL : "Warehouse id: " + computeLabel,
-                e.getMessage());
+                HttpStatus.SC_TOO_MANY_REQUESTS, computeLabel, e.getMessage());
         LOGGER.warn(errorMessage, e);
         throw new DatabricksRateLimitException(errorMessage, e, HttpStatus.SC_TOO_MANY_REQUESTS);
       }
@@ -252,6 +249,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     negotiatedProtocolVersion = createSessionResponse.getNegotiatedProtocolVersion();
     String sessionId = createSessionResponse.getSessionId();
     DatabricksThreadContextHolder.setSessionId(sessionId);
+    LOGGER.debug("Session created with ID {}", sessionId);
     ImmutableSessionInfo.Builder sessionInfo =
         ImmutableSessionInfo.builder()
             .computeResource(computeResource)
@@ -358,7 +356,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     LOGGER.debug(
         "public DatabricksResultSet executeStatement(String sql = {}, compute resource = {}, Map<Integer, ImmutableSqlParameter> parameters = {}, StatementType statementType = {}, session ID = {}, parentStatement = {}, metadataOperationType = {})",
         sql,
-        computeLogLabel(computeResource),
+        computeResource,
         parameters,
         statementType,
         session.getSessionId(),
@@ -414,14 +412,14 @@ public class DatabricksSdkClient implements IDatabricksClient {
           "Empty Statement ID for sql {}, statementType {}, compute {}",
           sql,
           statementType,
-          computeLogLabel(computeResource));
+          computeResource);
       handleFailedExecution(response, "", sql);
     }
     LOGGER.debug(
         "Executing sql = {}, statementType = {}, compute = {}, StatementID = {}",
         sql,
         statementType,
-        computeLogLabel(computeResource),
+        computeResource,
         statementId);
     StatementId typedStatementId =
         isApc
@@ -579,7 +577,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     LOGGER.debug(
         "Executing native parameter batch with {} parameter sets on {}",
         parameterSets.size(),
-        computeLogLabel(computeResource));
+        computeResource);
     if (!supportsNativeParameterBatching(computeResource)) {
       throw new DatabricksValidationException(
           "Native parameter batching requires a SQL warehouse or an APC SEA session negotiated at"
@@ -610,7 +608,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     LOGGER.debug(
         "public DatabricksResultSet executeStatementAsync(String sql = {}, compute resource = {}, Map<Integer, ImmutableSqlParameter> parameters, session ID = {}, IDatabricksStatementInternal parentStatement = {})",
         sql,
-        computeLogLabel(computeResource),
+        computeResource,
         session.getSessionId(),
         parentStatement);
     DatabricksThreadContextHolder.setSessionId(session.getSessionId());
@@ -638,8 +636,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     }
     String statementId = response.getStatementId();
     if (statementId == null) {
-      LOGGER.error(
-          "Empty Statement ID for sql {}, compute {}", sql, computeLogLabel(computeResource));
+      LOGGER.error("Empty Statement ID for sql {}, compute {}", sql, computeResource);
       handleFailedExecution(response, "", sql);
     }
     StatementId typedStatementId =
@@ -677,6 +674,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
       req.withHeaders(getHeaders("getStatementStatus"));
       StatementStatus status = apiClient.execute(req, StatementStatus.class);
       StatementState state = status.getState();
+      LOGGER.debug("Heartbeat check for statement {}: state={}", statementId, state);
+      if (state == null) {
+        LOGGER.warn(
+            "Heartbeat status response for statement {} did not include a state", statementId);
+      }
       // Terminal states mean the operation is no longer alive
       return state != StatementState.CANCELED
           && state != StatementState.CLOSED
@@ -699,6 +701,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setStatementId(typedStatementId);
     DatabricksThreadContextHolder.setSessionId(session.getSessionId());
     String statementId = typedStatementId.toSQLExecStatementId();
+    LOGGER.debug(
+        "getStatementResult(statementId={}, sessionId={}) using SEA client",
+        statementId,
+        session.getSessionId());
     BackendCompute backendCompute = backendComputeFor(typedStatementId);
     GetStatementRequest request = new GetStatementRequest().setStatementId(statementId);
     String getStatusPath = statementPath(typedStatementId);
@@ -773,6 +779,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       }
       req.withHeaders(getHeaders("closeStatement"));
       apiClient.execute(req, Void.class);
+      LOGGER.debug("Statement {} closed using SEA client", statementId);
     } catch (IOException e) {
       String errorMessage = "Error while processing the close statement request";
       LOGGER.error(errorMessage, e);
@@ -801,6 +808,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       Request req = new Request(Request.POST, path, body);
       req.withHeaders(getHeaders("cancelStatement"));
       apiClient.execute(req, Void.class);
+      LOGGER.debug("Statement {} cancelled using SEA client", statementId);
     } catch (IOException e) {
       String errorMessage = "Error while processing the cancel statement request";
       LOGGER.error(errorMessage, e);
@@ -815,7 +823,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setStatementId(typedStatementId);
     String statementId = typedStatementId.toSQLExecStatementId();
     LOGGER.debug(
-        "getResultChunks(statementId={}, chunkIndex={}) using SEA client", statementId, chunkIndex);
+        "getResultChunks(statementId={}, chunkIndex={}, rowOffset={}) using SEA client",
+        statementId,
+        chunkIndex,
+        chunkStartRowOffset);
     String path = statementPath(typedStatementId) + "/result/chunks/" + chunkIndex;
     BackendCompute backendCompute = backendComputeFor(typedStatementId);
     try {
@@ -1161,13 +1172,6 @@ public class DatabricksSdkClient implements IDatabricksClient {
     throw new DatabricksValidationException(
         "Unsupported SQL Execution API compute resource: "
             + (computeResource == null ? "null" : computeResource.getClass().getName()));
-  }
-
-  /** Returns a log-safe compute label that never exposes APC cluster or org IDs. */
-  private static String computeLogLabel(IDatabricksComputeResource computeResource) {
-    return computeResource instanceof AllPurposeCluster
-        ? APC_LOG_LABEL
-        : String.valueOf(computeResource);
   }
 
   private static String warehouseId(IDatabricksComputeResource computeResource)
