@@ -1,9 +1,11 @@
 package com.databricks.jdbc.api.impl;
 
 import static com.databricks.jdbc.TestConstants.*;
+import static com.databricks.jdbc.common.MetadataResultConstants.COLUMN_COLUMNS;
 import static com.databricks.jdbc.common.MetadataResultConstants.TABLE_COLUMNS;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1801,5 +1803,44 @@ public class DatabricksDatabaseMetaDataTest {
 
         // Test case 9: Special characters in patterns
         Arguments.of(null, "_test%", "%ENTITY_", "_column%", "Special characters in patterns"));
+  }
+
+  static Stream<Arguments> emptyStringArguments() {
+    List<Arguments> grid = new ArrayList<>();
+    for (String method : List.of("getTables", "getColumns")) {
+      int positions = method.equals("getTables") ? 3 : 4;
+      for (int position = 0; position < positions; position++) {
+        for (String value : new String[] {"", null, "%", "literal"}) {
+          grid.add(Arguments.of(method, position, value));
+        }
+      }
+    }
+    return grid.stream();
+  }
+
+  @ParameterizedTest
+  @MethodSource("emptyStringArguments")
+  public void testGetTablesAndGetColumnsSendNoRequestForEmptyString(
+      String method, int position, String value) throws SQLException {
+    String[] arguments = {"catalog", "schema", "table", "column"};
+    arguments[position] = value;
+    ResultSet resultSet =
+        method.equals("getTables")
+            ? metaData.getTables(arguments[0], arguments[1], arguments[2], null)
+            : metaData.getColumns(arguments[0], arguments[1], arguments[2], arguments[3]);
+
+    if (value != null && value.isEmpty()) {
+      assertNotNull(resultSet);
+      assertFalse(resultSet.next());
+      assertEquals(
+          method.equals("getTables") ? TABLE_COLUMNS.size() : COLUMN_COLUMNS.size(),
+          resultSet.getMetaData().getColumnCount());
+      verify(metadataClient, never()).listTables(any(), any(), any(), any(), any());
+      verify(metadataClient, never()).listColumns(any(), any(), any(), any(), any());
+    } else if (method.equals("getTables")) {
+      verify(metadataClient).listTables(any(), any(), any(), any(), any());
+    } else {
+      verify(metadataClient).listColumns(any(), any(), any(), any(), any());
+    }
   }
 }

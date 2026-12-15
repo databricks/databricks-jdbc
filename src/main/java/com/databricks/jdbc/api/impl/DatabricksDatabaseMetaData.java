@@ -934,6 +934,20 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
     }
   }
 
+  /**
+   * An empty catalog, schema, table or column name matches nothing in Unity Catalog, where every
+   * object has a non-empty name. Returning an empty result here keeps Thrift, which would forward
+   * the empty string and fail, and SQL Execution API sessions consistent.
+   */
+  private static boolean hasEmptyString(String... namesAndPatterns) {
+    for (String value : namesAndPatterns) {
+      if (value != null && value.isEmpty()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @Override
   public ResultSet getTables(
       String catalog, String schemaPattern, String tableNamePattern, String[] types)
@@ -952,6 +966,9 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
         tableNamePattern,
         types);
     throwExceptionIfConnectionIsClosed();
+    if (hasEmptyString(catalog, schemaPattern, tableNamePattern)) {
+      return metadataResultSetBuilder.getTablesResult(catalog, types, new ArrayList<>());
+    }
     return metadataResultSetBuilder.filterMetadataPatterns(
         session
             .getDatabricksMetadataClient()
@@ -1002,6 +1019,9 @@ public class DatabricksDatabaseMetaData implements DatabaseMetaData {
             tableNamePattern,
             columnNamePattern));
     throwExceptionIfConnectionIsClosed();
+    if (hasEmptyString(catalog, schemaPattern, tableNamePattern, columnNamePattern)) {
+      return metadataResultSetBuilder.getColumnsResult(new ArrayList<>());
+    }
 
     return metadataResultSetBuilder.filterMetadataPatterns(
         session

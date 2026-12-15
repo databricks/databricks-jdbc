@@ -174,8 +174,7 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
           resultSet, requestedCatalog, resultTableTypes);
     } catch (SQLException e) {
       if ((PARSE_SYNTAX_ERROR_SQL_STATE.equals(e.getSQLState()) && catalog == null)
-          || isObjectNotFoundException(e)
-          || isEmptyPatternError(schemaNamePattern, tableNamePattern)) {
+          || isObjectNotFoundException(e)) {
         LOGGER.debug("SQL error for getTables ({}), returning empty result set.", e.getSQLState());
         return metadataResultSetBuilder.getTablesResult(
             catalog, validatedTableTypes, new ArrayList<>());
@@ -227,8 +226,7 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
         LOGGER.debug("SQL command failed with syntax error. Fetching columns across all catalogs.");
         return fetchColumnsAcrossCatalogs(
             session, schemaNamePattern, tableNamePattern, columnNamePattern);
-      } else if (isObjectNotFoundException(e)
-          || isEmptyPatternError(schemaNamePattern, tableNamePattern, columnNamePattern)) {
+      } else if (isObjectNotFoundException(e)) {
         LOGGER.debug("Error for getColumns ({}), returning empty result set.", e.getSQLState());
         return metadataResultSetBuilder.getColumnsResult(new ArrayList<>());
       }
@@ -502,20 +500,6 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
   private boolean isMultipleCatalogSupportDisabled() {
     return queryExecutionClient.getConnectionContext() != null
         && !queryExecutionClient.getConnectionContext().getEnableMultipleCatalogSupport();
-  }
-
-  /**
-   * Returns true if any of the provided patterns is an empty string. Empty string patterns generate
-   * invalid LIKE '' clauses that cause server errors. Per JDBC spec, empty string means "without a
-   * name" which matches nothing in Unity Catalog.
-   */
-  private static boolean isEmptyPatternError(String... patterns) {
-    for (String p : patterns) {
-      if ("".equals(p)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /**
