@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
@@ -557,6 +558,70 @@ public class DatabricksThriftAccessorTest {
     assertEquals("HY008", exception.getSQLState());
     assertTrue(exception.getMessage().contains("was cancelled"));
     assertEquals(1008, exception.getErrorCode()); // EXECUTE_STATEMENT_CANCELLED stable code
+  }
+
+  @Test
+  void testCheckOperationStatusForErrors_cancelled_throwsWithHY008() throws Exception {
+    setup(false);
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
+        .thenReturn(
+            new TGetOperationStatusResp()
+                .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS))
+                .setOperationState(TOperationState.CANCELED_STATE));
+
+    DatabricksSQLException exception =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> accessor.checkOperationStatusForErrors(StatementId.deserialize(TEST_STMT_ID)));
+
+    assertEquals("HY008", exception.getSQLState());
+    assertEquals(1008, exception.getErrorCode()); // EXECUTE_STATEMENT_CANCELLED stable code
+  }
+
+  @Test
+  void testCheckOperationStatusForErrors_timedOut_throwsTimeoutException() throws Exception {
+    setup(false);
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
+        .thenReturn(
+            new TGetOperationStatusResp()
+                .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS))
+                .setOperationState(TOperationState.TIMEDOUT_STATE));
+
+    assertThrows(
+        DatabricksTimeoutException.class,
+        () -> accessor.checkOperationStatusForErrors(StatementId.deserialize(TEST_STMT_ID)));
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = TOperationState.class,
+      names = {"FINISHED_STATE", "RUNNING_STATE"})
+  void testCheckOperationStatusForErrors_liveOrFinished_returnsNormally(TOperationState state)
+      throws Exception {
+    setup(false);
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class)))
+        .thenReturn(
+            new TGetOperationStatusResp()
+                .setStatus(new TStatus().setStatusCode(TStatusCode.SUCCESS_STATUS))
+                .setOperationState(state));
+
+    assertDoesNotThrow(
+        () -> accessor.checkOperationStatusForErrors(StatementId.deserialize(TEST_STMT_ID)));
+  }
+
+  @Test
+  void testCheckOperationStatusForErrors_thriftFailure_wrapsCause() throws Exception {
+    setup(false);
+    TException cause = new TException("connection reset");
+    when(thriftClient.GetOperationStatus(any(TGetOperationStatusReq.class))).thenThrow(cause);
+
+    DatabricksSQLException exception =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> accessor.checkOperationStatusForErrors(StatementId.deserialize(TEST_STMT_ID)));
+
+    assertSame(cause, exception.getCause());
+    assertTrue(exception.getMessage().contains("Error while receiving operation status"));
   }
 
   @Test

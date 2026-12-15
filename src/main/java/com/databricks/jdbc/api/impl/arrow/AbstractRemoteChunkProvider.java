@@ -20,6 +20,7 @@ import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.jdbc.telemetry.TelemetryHelper;
 import com.databricks.sdk.service.sql.BaseChunkInfo;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
@@ -288,12 +289,20 @@ public abstract class AbstractRemoteChunkProvider<T extends AbstractArrowResultC
    *
    * @param resultData The result data containing the chunk information.
    * @param chunkIndexMap The map to populate with chunk indices and their corresponding chunks.
-   * @throws DatabricksSQLException if there is an error in processing the result data.
+   * @throws SQLException if there is an error in processing the result data.
    */
   private void populateChunkIndexMap(TRowSet resultData, ConcurrentMap<Long, T> chunkIndexMap)
-      throws DatabricksSQLException {
+      throws SQLException {
     rowCount += DatabricksThriftUtil.getRowCount(resultData);
-    for (TSparkArrowResultLink resultLink : resultData.getResultLinks()) {
+    List<TSparkArrowResultLink> resultLinks = resultData.getResultLinks();
+    if (resultLinks == null || resultLinks.isEmpty()) {
+      // Chunks can be absent while the operation is still producing them, but a failed operation
+      // fetches as a link-less row set too, so surface its terminal state instead of reading the
+      // missing links as zero chunks.
+      session.getDatabricksClient().checkOperationStatusForErrors(statementId);
+      return;
+    }
+    for (TSparkArrowResultLink resultLink : resultLinks) {
       LOGGER.debug(
           "Chunk information log - Row Offset: {}, Row Count: {}, Expiry Time: {}",
           resultLink.getStartRowOffset(),

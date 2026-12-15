@@ -878,6 +878,28 @@ final class DatabricksThriftAccessor {
     }
   }
 
+  /**
+   * Fetches the operation status for the statement and surfaces a failed terminal state
+   * (cancellation, timeout, or error) as the matching driver exception. Returns normally when the
+   * operation finished successfully or is still running.
+   */
+  void checkOperationStatusForErrors(StatementId statementId) throws SQLException {
+    TGetOperationStatusReq request =
+        new TGetOperationStatusReq()
+            .setOperationHandle(getOperationHandle(statementId))
+            .setGetProgressUpdate(false);
+    try {
+      checkOperationStatusForErrors(
+          getOperationStatus(request, statementId), statementId.toSQLExecStatementId());
+    } catch (TException e) {
+      String errorMessage =
+          String.format(
+              "Error while receiving operation status from Thrift server. StatementId {%s}, Error {%s}",
+              StatementId.loggableStatementId(statementId), e.getMessage());
+      throw new DatabricksSQLException(errorMessage, e, DatabricksDriverErrorCode.INVALID_STATE);
+    }
+  }
+
   private void checkOperationStatusForErrors(TGetOperationStatusResp statusResp, String statementId)
       throws SQLException {
     if (statusResp == null) {

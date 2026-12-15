@@ -390,6 +390,7 @@ public class ExecutionResultFactoryTest {
     when(fetchResultsResp.getResults()).thenReturn(tRowSet);
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(session.getConnectionContext().getCloudFetchThreadPoolSize()).thenReturn(16);
+    when(session.getDatabricksClient()).thenReturn(databricksClient);
     IExecutionResult result =
         ExecutionResultFactory.getResultSet(fetchResultsResp, session, parentStatement);
     assertInstanceOf(ArrowResult.class, result);
