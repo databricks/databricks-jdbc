@@ -257,8 +257,9 @@ that heartbeat is unsupported and never schedules `checkStatementAlive` or calls
 and a `session_id`, never sends `statements`, and handles LZ4-compressed Arrow batches for both
 inline `chunk.arrow_batches` (including multiple batches per chunk) and external links.
 `EnableQueryResultDownload=0` keeps the connection on SEA but
-sets the CreateSession `can_cloud_download=false` session config. With the assumed server fix,
-results must remain inline even though
+sets `spark.thriftserver.cloudfetch.enabled=false` and
+`spark.thriftserver.cloudStoreBasedRowSet.enabled=false` in CreateSession. Bounded SQL warehouses use
+`can_cloud_download=false` for the same opt-out. APC results must remain inline even though
 the request disposition is `INLINE_OR_EXTERNAL_LINKS`. The driver follows every inline
 page until the server indicates completion. If the server cannot serve the complete result inline,
 the driver propagates the server error and must not expose a successfully completed, truncated
@@ -520,8 +521,8 @@ distinguishes them. The same capability gate applies when the version is missing
 connection is opened THEN the Arrow prerequisite takes precedence, the pre-connection routing
 decision selects Thrift.
 - AC8: GIVEN APC-SEA enabled (R1) AND `EnableQueryResultDownload=0` WHEN a connection is opened
-THEN the driver remains on SEA, sets CreateSession session config `can_cloud_download=false`, and
-reads inline Arrow without following external links; setting `UseBoundedSeaApi` to either `0` or
+THEN the driver remains on SEA, sets `spark.thriftserver.cloudfetch.enabled=false` and
+`spark.thriftserver.cloudStoreBasedRowSet.enabled=false` in CreateSession, and reads inline Arrow without following external links; setting `UseBoundedSeaApi` to either `0` or
 `1` does not change APC protocol selection or its `next_chunk_index`/`row_offset` paging behavior.
 GIVEN an inline result spans multiple pages THEN the complete result is returned; GIVEN the server
 cannot serve the complete result inline THEN its error is propagated and no partial ResultSet is
@@ -763,8 +764,8 @@ propagate without fallback.
    `GET /statements/{id}` with `GetStatementResult`. Disable result heartbeat registration for
    APC instead of routing `checkStatementAlive` through a full-result endpoint; APC never calls
    `/status`. Accept polling responses with or without inline result data. Preserve
-   `EnableQueryResultDownload=0` by setting CreateSession session config
-   `can_cloud_download=false`. Select the APC format/disposition and set this session config via
+   `EnableQueryResultDownload=0` by setting `spark.thriftserver.cloudfetch.enabled=false` and
+   `spark.thriftserver.cloudStoreBasedRowSet.enabled=false` in CreateSession. Select the APC format/disposition and set these configs via
    an explicit APC compute-type check, not `isBoundedSeaApiEnabled`. Gate the inline-only
    dogfood assertion on deployment of the external SC fix.
 5. APC result decoding: add `ArrowBatch { batch, row_count }` and repeated
@@ -1041,8 +1042,9 @@ implementation review; its completion includes external dogfood gates.
   `backend_compute` and never hit `/status`. Add a fake-service status-only RUNNING-poll fixture;
   T18 owns the measured AC27 dogfood release gate (R2, R3; AC3, AC24, AC27).
 - [ ] T8: APC execute request shape: `ARROW_BATCH`, `INLINE_OR_EXTERNAL_LINKS`, `session_id`,
-  no `statements`, `wait_timeout` unset/`0s`, and CreateSession `can_cloud_download=false` when
-  result download is disabled. Use an APC compute-type check for format/disposition and session
+  no `statements`, `wait_timeout` unset/`0s` when executing. When result download is disabled, assert that CreateSession sends
+  `spark.thriftserver.cloudfetch.enabled=false` and `spark.thriftserver.cloudStoreBasedRowSet.enabled=false` for APC
+  and `can_cloud_download=false` for bounded SQL warehouses. Use an APC compute-type check for format/disposition and session
   config; do not gate them on `isBoundedSeaApiEnabled`. Capture ordinary sync and async requests
   with `EnableSQLExecHybridResults=0`; assert all three fields and the async `0s` timeout
   (R4, R10; AC4, AC8, AC12).
