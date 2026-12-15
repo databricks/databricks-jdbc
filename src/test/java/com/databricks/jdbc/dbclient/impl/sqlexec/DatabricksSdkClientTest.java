@@ -957,6 +957,7 @@ public class DatabricksSdkClientTest {
     }
 
     assertTrue(diagnosticOutput.contains(STATEMENT_ID.toSQLExecStatementId()));
+    assertTrue(diagnosticOutput.contains(allPurposeCluster.toString()));
     assertFalse(diagnosticOutput.contains(apcStatementId.toString()));
 
     ArgumentCaptor<Request> requestCaptor = ArgumentCaptor.forClass(Request.class);
