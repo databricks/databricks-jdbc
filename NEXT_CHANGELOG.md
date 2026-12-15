@@ -40,6 +40,7 @@
 - Nested DECIMAL JSON numbers and DECIMAL MAP keys now use plain fixed-point spelling at the declared scale; string-key lookups must use that exact spelling.
 - Accept zero-field `STRUCT<>` values (`{}`) in complex results with complex datatype support enabled.
 - `getConnectionId()` for Thrift sessions on SQL warehouses now returns a Thrift (`t|...`) connection ID instead of a SQL Execution API (`s|...`) ID, so `Driver.closeConnection` closes the session through the Thrift client that created it.
+- Thrift statement failures on all-purpose clusters now report the server's error message instead of `[no error details from server]`, so the exception message carries the error class and text the server returned.
 
 ---
 *Note: When making changes, please add your change under the appropriate section

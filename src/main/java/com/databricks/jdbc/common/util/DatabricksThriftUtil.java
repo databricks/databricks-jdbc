@@ -165,6 +165,19 @@ public class DatabricksThriftUtil {
     return detail.length() > 0 ? detail.toString() : "no error details from server";
   }
 
+  /**
+   * Returns the server error of a failed operation. An operation that fails after it was accepted
+   * reports the error on the operation status response itself, while its {@link TStatus} stays
+   * successful, so the response's own error message takes precedence over the status diagnostics.
+   */
+  public static String enrichErrorMessage(TGetOperationStatusResp statusResp) {
+    String errorMessage = statusResp.getErrorMessage();
+    if (errorMessage != null && !errorMessage.isEmpty()) {
+      return errorMessage;
+    }
+    return enrichErrorMessage(statusResp.getStatus());
+  }
+
   public static int getColumnCount(TGetResultSetMetadataResp resultManifest) {
     if (resultManifest == null || resultManifest.getSchema() == null) {
       return 0;
