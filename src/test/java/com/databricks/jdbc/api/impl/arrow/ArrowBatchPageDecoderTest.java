@@ -13,6 +13,7 @@ import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
 import com.databricks.jdbc.model.core.ResultSchema;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.channels.Channels;
@@ -34,6 +35,8 @@ import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.vector.util.SchemaUtility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 class ArrowBatchPageDecoderTest {
   @Test
@@ -56,58 +59,20 @@ class ArrowBatchPageDecoderTest {
     assertEquals(Arrays.asList(1, 2), readValues(chunk));
   }
 
-  @Test
-  void derivesArrowSchemaFromPublicSchemaWhenRawSchemaIsAbsent() throws Exception {
-    for (byte[] arrowSchema : Arrays.asList(null, new byte[0])) {
-      ResultManifest manifest = manifest().setArrowSchema(arrowSchema);
-      ArrowResultChunk chunk =
-          new ArrowBatchPageDecoder(manifest)
-              .decode(resultData(Collections.singletonList(arrowBatch(1, 2)), 2));
+  @ParameterizedTest
+  @NullAndEmptySource
+  void rejectsMissingArrowSchema(byte[] arrowSchema) {
+    ArrowBatchPageDecoder decoder =
+        new ArrowBatchPageDecoder(manifest().setArrowSchema(arrowSchema));
 
-      assertEquals(Arrays.asList(1, 2), readValues(chunk));
-    }
-  }
-
-  @Test
-  void reusesDerivedSchemaAfterMetadataRewritesTimestampNtzTypeText() throws Exception {
-    ColumnInfo ntzColumn =
-        new ColumnInfo().setName("ntz").setPosition(0L).setTypeText("TIMESTAMP_NTZ");
-    ResultManifest manifest =
-        manifest()
-            .setArrowSchema(null)
-            .setSchema(
-                new ResultSchema()
-                    .setColumnCount(1L)
-                    .setColumns(Collections.singletonList(ntzColumn)));
-    ArrowBatchPageDecoder decoder = new ArrowBatchPageDecoder(manifest);
-
-    decoder.decode(new ResultData().setNextChunkIndex(1L)).releaseChunk();
-    // EnableTimestampNtzTypeName=0 metadata rewrites the shared column info like this.
-    ntzColumn.setTypeText("TIMESTAMP");
-
-    decoder.decode(new ResultData()).releaseChunk();
-  }
-
-  @Test
-  void prefersRawArrowSchemaWhenPresent() throws Exception {
-    ResultManifest manifest =
-        manifest()
-            .setSchema(
-                new ResultSchema()
-                    .setColumnCount(1L)
-                    .setColumns(
-                        Collections.singletonList(
-                            new ColumnInfo()
-                                .setName("value")
-                                .setPosition(0L)
-                                .setTypeName(ColumnInfoTypeName.STRING)
-                                .setTypeText("STRING"))));
-
-    ArrowResultChunk chunk =
-        new ArrowBatchPageDecoder(manifest)
-            .decode(resultData(Collections.singletonList(arrowBatch(1, 2)), 2));
-
-    assertEquals(Arrays.asList(1, 2), readValues(chunk));
+    DatabricksParsingException exception =
+        assertThrows(
+            DatabricksParsingException.class,
+            () -> decoder.decode(resultData(Collections.singletonList(arrowBatch(1, 2)), 2)));
+    assertEquals(
+        DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.name(), exception.getSQLState());
+    assertEquals(
+        DatabricksDriverErrorCode.ARROW_SCHEMA_PARSING_ERROR.getCode(), exception.getErrorCode());
   }
 
   @Test
