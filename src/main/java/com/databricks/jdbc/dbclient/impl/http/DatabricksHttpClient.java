@@ -23,6 +23,8 @@ import com.databricks.sdk.core.utils.ProxyUtils;
 import com.google.common.annotations.VisibleForTesting;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
@@ -40,6 +42,7 @@ import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.impl.client.IdleConnectionEvictor;
 import org.apache.http.impl.conn.DefaultSchemePortResolver;
 import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
+import org.apache.http.protocol.HttpContext;
 
 /** Http client implementation to be used for executing http requests. */
 public class DatabricksHttpClient implements IDatabricksHttpClient, Closeable {
@@ -77,6 +80,18 @@ public class DatabricksHttpClient implements IDatabricksHttpClient, Closeable {
   @Override
   public CloseableHttpResponse execute(HttpUriRequest request, boolean supportGzipEncoding)
       throws DatabricksHttpException {
+    return execute(request, supportGzipEncoding, null);
+  }
+
+  @Override
+  public CloseableHttpResponse execute(HttpUriRequest request, HttpContext context)
+      throws DatabricksHttpException {
+    return execute(request, false, context);
+  }
+
+  private CloseableHttpResponse execute(
+      HttpUriRequest request, boolean supportGzipEncoding, HttpContext context)
+      throws DatabricksHttpException {
     LOGGER.debug("Executing HTTP request {}", RequestSanitizer.sanitizeRequest(request));
     if (!DriverUtil.isRunningAgainstFake() && supportGzipEncoding) {
       // TODO : allow gzip in wiremock
@@ -87,9 +102,18 @@ public class DatabricksHttpClient implements IDatabricksHttpClient, Closeable {
       if (!isNullOrEmpty(userAgentString) && !request.containsHeader("User-Agent")) {
         request.setHeader("User-Agent", userAgentString);
       }
-      return httpClient.execute(request);
+      return context == null ? httpClient.execute(request) : httpClient.execute(request, context);
     } catch (IOException e) {
       throwHttpException(e, request);
+    } catch (UncheckedIOException e) {
+      // An interrupted SQL retry backoff (see DatabricksHttpRetryHandler).
+      if (e.getCause() instanceof InterruptedIOException) {
+        throw new DatabricksHttpException(
+            e.getCause().getMessage(),
+            e.getCause(),
+            DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+      }
+      throw e;
     }
     return null;
   }

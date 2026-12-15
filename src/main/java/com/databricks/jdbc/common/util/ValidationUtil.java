@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.apache.http.HttpResponse;
 import org.apache.http.util.EntityUtils;
@@ -184,6 +185,73 @@ public class ValidationUtil {
     // Fail fast on an unsupported AuthMech before the client-configurator machinery runs.
     validateAuthMech(parameters);
     validateUidParameter(parameters);
+    validateRetryParameters(parameters);
+  }
+
+  /**
+   * Validates the retry settings that the SQL retry policy reads when a client is built, so a
+   * malformed value fails the connection instead of a request. As in {@code SqlRetryPolicy.from},
+   * the timeouts of disabled retries stay unread.
+   *
+   * @param parameters merged JDBC connection parameters
+   * @throws DatabricksValidationException naming the first malformed parameter
+   */
+  public static void validateRetryParameters(Map<String, String> parameters)
+      throws DatabricksValidationException {
+    validateIntegerParameter(
+        parameters, DatabricksJdbcUrlParams.TEMPORARILY_UNAVAILABLE_RETRY_TIMEOUT);
+    if ("1".equals(parameterValue(parameters, DatabricksJdbcUrlParams.RATE_LIMIT_RETRY))) {
+      validateIntegerParameter(parameters, DatabricksJdbcUrlParams.RATE_LIMIT_RETRY_TIMEOUT);
+    }
+    String codes = parameterValue(parameters, DatabricksJdbcUrlParams.API_RETRIABLE_HTTP_CODES);
+    // Non-numeric entries have always been ignored; rejecting them would break working URLs.
+    for (String token : codes.split(",")) {
+      String code = token.trim();
+      if (!code.isEmpty() && !code.matches("\\d+")) {
+        LOGGER.warn(
+            "Ignoring non-numeric {} entry '{}'",
+            DatabricksJdbcUrlParams.API_RETRIABLE_HTTP_CODES.getParamName(),
+            code);
+      }
+    }
+    Set<Integer> customCodes;
+    try {
+      customCodes = StringUtil.parseIntegerSet(codes);
+    } catch (NumberFormatException e) {
+      throw invalidParameter(
+          DatabricksJdbcUrlParams.API_RETRIABLE_HTTP_CODES,
+          codes,
+          "a comma-separated list of HTTP status codes");
+    }
+    if (!customCodes.isEmpty()) {
+      validateIntegerParameter(parameters, DatabricksJdbcUrlParams.API_RETRY_TIMEOUT);
+    }
+  }
+
+  private static void validateIntegerParameter(
+      Map<String, String> parameters, DatabricksJdbcUrlParams param)
+      throws DatabricksValidationException {
+    String value = parameterValue(parameters, param);
+    try {
+      // Same parsing as the IDatabricksConnectionContext getter.
+      Integer.parseInt(value);
+    } catch (NumberFormatException e) {
+      throw invalidParameter(param, value, "an integer number of seconds");
+    }
+  }
+
+  private static String parameterValue(
+      Map<String, String> parameters, DatabricksJdbcUrlParams param) {
+    return parameters.getOrDefault(param.getParamName().toLowerCase(), param.getDefaultValue());
+  }
+
+  private static DatabricksValidationException invalidParameter(
+      DatabricksJdbcUrlParams param, String value, String expected) {
+    String errorMessage =
+        String.format(
+            "Invalid value for %s: '%s'. Value must be %s.", param.getParamName(), value, expected);
+    LOGGER.error(errorMessage);
+    return new DatabricksValidationException(errorMessage);
   }
 
   /**

@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import com.databricks.jdbc.api.impl.DatabricksConnectionContextFactory;
 import com.databricks.jdbc.api.internal.IDatabricksConnectionContext;
 import com.databricks.jdbc.common.util.UserAgentManager;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
 import com.databricks.sdk.core.ApiClient;
 import com.databricks.sdk.core.DatabricksConfig;
 import com.databricks.sdk.core.UserAgent;
@@ -92,7 +93,8 @@ class DatabricksSdkClientUserAgentTest {
         DatabricksSdkClient.buildApiClient(
             config,
             UserAgentManager.customerUserAgentSegment(connectionContext.getCustomerUserAgent()),
-            true);
+            true,
+            SqlRetryPolicy.from(connectionContext));
     apiClient.execute(new Request(Request.POST, "/api/2.0/sql/statements"), Void.class);
     return sentUserAgent.get();
   }
@@ -122,7 +124,13 @@ class DatabricksSdkClientUserAgentTest {
             .setToken("test-token")
             .setHttpClient(transport);
     ApiClient apiClient =
-        DatabricksSdkClient.buildApiClient(config, null, responseCompressionEnabled);
+        DatabricksSdkClient.buildApiClient(
+            config,
+            null,
+            responseCompressionEnabled,
+            SqlRetryPolicy.from(
+                DatabricksConnectionContextFactory.create(
+                    WAREHOUSE_JDBC_URL_WITH_SEA, new Properties())));
     apiClient.execute(new Request(Request.POST, "/api/2.0/sql/statements"), Void.class);
     return sentAcceptEncoding.get();
   }

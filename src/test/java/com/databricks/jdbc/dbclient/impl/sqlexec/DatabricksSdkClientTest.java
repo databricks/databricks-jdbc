@@ -27,6 +27,7 @@ import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.common.util.JsonUtil;
 import com.databricks.jdbc.dbclient.impl.common.ConfiguratorUtilsTest;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
+import com.databricks.jdbc.dbclient.impl.retry.SqlRetryPolicy;
 import com.databricks.jdbc.dbclient.impl.thrift.DatabricksThriftServiceClient;
 import com.databricks.jdbc.exception.DatabricksRateLimitException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
@@ -346,10 +347,11 @@ public class DatabricksSdkClientTest {
             .setAuthType("pat")
             .setToken("test-token")
             .setHttpClient(transport);
-    ApiClient realApiClient = DatabricksSdkClient.buildApiClient(config, null, true);
     Properties properties = new Properties();
     properties.setProperty("UseBoundedSeaApi", boundedSea ? "1" : "0");
     IDatabricksConnectionContext context = DatabricksConnectionContext.parse(JDBC_URL, properties);
+    ApiClient realApiClient =
+        DatabricksSdkClient.buildApiClient(config, null, true, SqlRetryPolicy.from(context));
     DatabricksSdkClient client =
         new DatabricksSdkClient(context, statementExecutionService, realApiClient);
     DatabricksConnection connection = new DatabricksConnection(context, client);
@@ -591,9 +593,10 @@ public class DatabricksSdkClientTest {
               .setAuthType("pat")
               .setToken("test-token");
       config.setHttpClient(new CommonsHttpClient.Builder().withDatabricksConfig(config).build());
-      ApiClient realApiClient = DatabricksSdkClient.buildApiClient(config, null, true);
       IDatabricksConnectionContext context =
           DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+      ApiClient realApiClient =
+          DatabricksSdkClient.buildApiClient(config, null, true, SqlRetryPolicy.from(context));
       DatabricksSdkClient client =
           new DatabricksSdkClient(context, statementExecutionService, realApiClient);
       ImmutableSessionInfo sessionInfo =
@@ -1147,12 +1150,13 @@ public class DatabricksSdkClientTest {
             .setAuthType("pat")
             .setToken("test-token")
             .setHttpClient(transport);
-    ApiClient realApiClient = DatabricksSdkClient.buildApiClient(config, null, true);
     Properties properties = new Properties();
     if (explicitSea) {
       properties.setProperty("UseThriftClient", "0");
     }
     IDatabricksConnectionContext context = DatabricksConnectionContext.parse(JDBC_URL, properties);
+    ApiClient realApiClient =
+        DatabricksSdkClient.buildApiClient(config, null, true, SqlRetryPolicy.from(context));
     DatabricksDriverFeatureFlagsContextFactory.setFeatureFlagsContext(
         context,
         Map.of(
