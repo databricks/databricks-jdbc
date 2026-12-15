@@ -27,6 +27,23 @@ public interface IDatabricksStatementInternal {
 
   StatementId getStatementId();
 
+  /**
+   * Returns true when {@link Statement#cancel()} was requested for the execution identified by
+   * {@code statementId}, including a cancel whose RPC is still in flight. Keyed by id so a
+   * re-executed statement is not reported as cancelled.
+   */
+  default boolean isCancelRequested(StatementId statementId) {
+    return false;
+  }
+
+  /**
+   * Returns true once a {@link Statement#cancel()} RPC for the execution identified by {@code
+   * statementId} succeeded, after which no further rows are delivered.
+   */
+  default boolean isCancelConfirmed(StatementId statementId) {
+    return false;
+  }
+
   Statement getStatement();
 
   void allowInputStreamForVolumeOperation(boolean allowedInputStream) throws DatabricksSQLException;
