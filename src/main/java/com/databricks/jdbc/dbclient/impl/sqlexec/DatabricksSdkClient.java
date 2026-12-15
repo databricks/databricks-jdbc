@@ -249,6 +249,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
     negotiatedProtocolVersion = createSessionResponse.getNegotiatedProtocolVersion();
     String sessionId = createSessionResponse.getSessionId();
     DatabricksThreadContextHolder.setSessionId(sessionId);
+    LOGGER.debug("Session created with ID {}", sessionId);
     ImmutableSessionInfo.Builder sessionInfo =
         ImmutableSessionInfo.builder()
             .computeResource(computeResource)
@@ -673,6 +674,11 @@ public class DatabricksSdkClient implements IDatabricksClient {
       req.withHeaders(getHeaders("getStatementStatus"));
       StatementStatus status = apiClient.execute(req, StatementStatus.class);
       StatementState state = status.getState();
+      LOGGER.debug("Heartbeat check for statement {}: state={}", statementId, state);
+      if (state == null) {
+        LOGGER.warn(
+            "Heartbeat status response for statement {} did not include a state", statementId);
+      }
       // Terminal states mean the operation is no longer alive
       return state != StatementState.CANCELED
           && state != StatementState.CLOSED
@@ -695,6 +701,10 @@ public class DatabricksSdkClient implements IDatabricksClient {
     DatabricksThreadContextHolder.setStatementId(typedStatementId);
     DatabricksThreadContextHolder.setSessionId(session.getSessionId());
     String statementId = typedStatementId.toSQLExecStatementId();
+    LOGGER.debug(
+        "getStatementResult(statementId={}, sessionId={}) using SEA client",
+        statementId,
+        session.getSessionId());
     BackendCompute backendCompute = backendComputeFor(typedStatementId);
     GetStatementRequest request = new GetStatementRequest().setStatementId(statementId);
     String getStatusPath = statementPath(typedStatementId);
@@ -769,6 +779,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       }
       req.withHeaders(getHeaders("closeStatement"));
       apiClient.execute(req, Void.class);
+      LOGGER.debug("Statement {} closed using SEA client", statementId);
     } catch (IOException e) {
       String errorMessage = "Error while processing the close statement request";
       LOGGER.error(errorMessage, e);
@@ -797,6 +808,7 @@ public class DatabricksSdkClient implements IDatabricksClient {
       Request req = new Request(Request.POST, path, body);
       req.withHeaders(getHeaders("cancelStatement"));
       apiClient.execute(req, Void.class);
+      LOGGER.debug("Statement {} cancelled using SEA client", statementId);
     } catch (IOException e) {
       String errorMessage = "Error while processing the cancel statement request";
       LOGGER.error(errorMessage, e);
