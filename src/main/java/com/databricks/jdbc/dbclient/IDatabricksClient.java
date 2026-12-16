@@ -154,6 +154,16 @@ public interface IDatabricksClient {
   }
 
   /**
+   * Surfaces the terminal server-side state of a statement as a driver exception: cancellation (SQL
+   * state HY008), execution timeout, or failure. Returns normally when the statement finished
+   * successfully or is still running.
+   */
+  default void checkOperationStatusForErrors(StatementId statementId) throws SQLException {
+    throw new java.sql.SQLFeatureNotSupportedException(
+        "Operation state errors are not supported by this client");
+  }
+
+  /**
    * Fetches result for underlying statement-Id
    *
    * @param statementId statement which should be checked for status

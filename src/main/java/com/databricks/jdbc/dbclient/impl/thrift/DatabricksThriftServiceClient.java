@@ -374,6 +374,11 @@ public class DatabricksThriftServiceClient implements IDatabricksClient, IDatabr
   }
 
   @Override
+  public void checkOperationStatusForErrors(StatementId statementId) throws SQLException {
+    thriftAccessor.checkOperationStatusForErrors(statementId);
+  }
+
+  @Override
   public void closeStatement(StatementId statementId) throws DatabricksSQLException {
     LOGGER.debug(
         String.format(
