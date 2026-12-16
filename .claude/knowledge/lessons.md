@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- distilled-through: none -->
+<!-- distilled-through: 2026-12-16 -->
 
 ## JDBC contracts and configuration
 - L-0001 (1×, log:2026-08-14): Types.FLOAT maps to DOUBLE and 8-byte wire values; only Types.REAL is single precision. The declared SQL target type drives wire typing.
@@ -22,6 +22,7 @@
 - L-0017 (1×, #1739): Strip type parameters before enum lookup, derive DECIMAL precision/scale from its declaration, and map TIMESTAMP_NTZ to JDBC TIMESTAMP.
 - L-0018 (1×, #1797): ResultSet configuration must reach session-less metadata, Array and in-memory results, or its documented scope must explicitly cover query results only.
 - L-0019 (1×, #1797): Call checkIfClosed before argument validation or early return in JDBC getters; closed objects must consistently report RESULT_SET_CLOSED.
+- L-0139 (1×, #1881): APC CreateSession passes session keys through unchanged: send full Spark config names (cloudfetch and cloudStoreBasedRowSet both disabled), not warehouse-only aliases, and assert the exact session_confs per compute type.
 
 ## Results and complex types
 - L-0020 (2×, #1659 #1700): Handle null ARRAY/MAP/STRUCT elements before type-specific dispatch, for every element type.
@@ -45,6 +46,7 @@
 - L-0038 (1×, #1784): After Arrow reads, check the interrupt flag before success. SocketTimeoutException remains retryable; purge partial buffers on IO/runtime failure and assert zero allocated memory.
 - L-0039 (1×, #1632): SEA polling should send a lightweight statement-id request; reusing a large execute request can resend its payload on every poll.
 - L-0040 (1×, #1813): SQL classification must handle WITH-prefixed DML and Spark lexical rules, including backslash escapes, raw strings and continued line comments.
+- L-0140 (1×, #1874): Decode native ARROW_BATCH results only with the server-provided arrow_schema, never one rebuilt from mutable ColumnInfo/manifest metadata; fail a missing schema with ARROW_SCHEMA_PARSING_ERROR.
 
 ## Errors and telemetry
 - L-0041 (4×, #1629 #1739 #1752): Use registered DatabricksDriverErrorCode values and the SQLException constructor that preserves numeric vendor code. Assert SQLSTATE/name/code with a distinguishable cause and record telemetry classification.
@@ -55,6 +57,7 @@
 - L-0046 (1×, #1762): Capture fully formatted JUL messages with SimpleFormatter.formatMessage so negative secret-logging tests cannot pass on unexpanded parameters.
 - L-0047 (1×, #1762): JdbcLogger uses {} placeholders under both JUL and SLF4J; avoid printf placeholders.
 - L-0048 (1×, #1625): Register each new DatabricksMetricsTimed client method in TelemetryHelper.mapMethodToOperationType and test the mapping.
+- L-0141 (1×, #1873): Log compute resources through their own toString on both SEA and Thrift paths instead of per-call-site labels, so diagnostics keep one consistent format.
 
 ## Concurrency and caching
 - L-0049 (1×, #1670): Mark singleton initialization complete only after useful configuration is installed; disabled, failed or reentrant attempts must remain retryable.
@@ -69,6 +72,7 @@
 - L-0058 (1×, #1776): Lazy-init holders must preserve computeIfAbsent failure/retry semantics. Remove failed holders conditionally and test concurrent removal and same-thread reentry.
 - L-0059 (1×, #1772): Cancel timed-out or interrupted futures, restore the interrupt flag, and document queue time and separate sequential wait budgets.
 - L-0060 (1×, #1778): Shared HTTP-response cache keys must include every TLS trust input. Cache only valid 200 responses without credentials or cross-origin/path redirects; vary each key input in tests.
+- L-0142 (1×, #1873): Set a work item's metadata and terminal flags before publishing it to a shared map or queue that consumers poll; cover the terminal empty batch with a producer/consumer test.
 
 ## Verification and dependencies
 - L-0061 (1×, #1582): Required workflows must handle merge_group. Skip jobs requiring pull_request fields in queue events while retaining their PR-time gate.
@@ -80,9 +84,11 @@
 - L-0067 (1×, #1753): Before offline Maven tests, warm Surefire providers and matching junit-platform-launcher, normalize repository IDs, and keep bot warm-up checks best-effort.
 - L-0068 (2×, #1790 #1808 #1811): Performance regressions must fail on revert. Use warmed hot-path call assertions and differential tests against the old iterator/state machine, including random inputs and call orders.
 - L-0069 (1×, #1633): Ordering tests need ignoreArrayOrder=false and distinguishable per-element values; identical elements or update counts cannot detect reordering.
+- L-0143 (1×, #1873): Tests of changed log or diagnostic output must positively assert the new representation, not only the absence of forbidden content, so reverting the change fails the test.
 
 ## Bot workflow
 - L-0070 (1×, log:2026-08-14): Keep diagnosis/plan phases read-only; defer file creation and edits to the author_tests/fix phases.
 - L-0071 (3×, #1582 #1739 #1742): State agreed environment restrictions once. Stop repeated identical bot setup/commit failures, request human resolution, and label uncompiled or untested edits as unverified.
 - L-0072 (1×, log:2026-10-22): Author-run environments lack WebFetch/WebSearch; diagnose from repository context and available tools.
 - L-0073 (1×, log:2026-10-22): Carry exact file locations, signatures and helper findings from diagnosis into implementation prompts to avoid repeated discovery.
+- L-0144 (1×, #1874): When a reviewer-bot finding contradicts an earlier maintainer Required instruction on the same code, keep the maintainer's decision, cite it in the reply, and flag the thread for human decision.
