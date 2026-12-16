@@ -859,7 +859,7 @@ public class DatabricksDatabaseMetaDataTest {
   @Test
   public void testGetDriverVersion() throws SQLException {
     String result = metaData.getDriverVersion();
-    assertEquals("3.4.6", result);
+    assertEquals("3.5.0", result);
   }
 
   @Test
@@ -871,7 +871,7 @@ public class DatabricksDatabaseMetaDataTest {
   @Test
   public void testGetDriverMinorVersion() {
     int result = metaData.getDriverMinorVersion();
-    assertEquals(4, result);
+    assertEquals(5, result);
   }
 
   @Test
