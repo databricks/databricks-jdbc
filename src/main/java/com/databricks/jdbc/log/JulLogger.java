@@ -222,9 +222,13 @@ public class JulLogger implements JdbcLogger {
         LOGGER.info("Creating log directory for JUL logging: " + dirPath);
         Files.createDirectories(dirPath);
       } catch (IOException e) {
-        // If the directory cannot be created, log to the console instead
-        LOGGER.info(
-            "Error creating log directory " + dirPath + " for JUL logging." + e.getMessage());
+        // No JUL handler has been installed yet.
+        System.err.println(
+            "Error creating log directory "
+                + dirPath
+                + " for JUL logging: "
+                + e
+                + "; logging to stdout.");
         return STDOUT;
       }
     }
