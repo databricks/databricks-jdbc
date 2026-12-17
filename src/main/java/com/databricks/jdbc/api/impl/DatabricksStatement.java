@@ -229,7 +229,8 @@ public class DatabricksStatement implements IDatabricksStatement, IDatabricksSta
   public int getMaxRows() throws DatabricksSQLException {
     LOGGER.debug("public int getMaxRows()");
     checkIfClosed();
-    return (int) maxRows;
+    // Clamp instead of narrowing: a long limit above Integer.MAX_VALUE must not wrap.
+    return (int) Math.min(maxRows, Integer.MAX_VALUE);
   }
 
   @Override
