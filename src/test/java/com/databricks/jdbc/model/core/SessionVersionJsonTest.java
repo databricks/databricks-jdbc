@@ -27,10 +27,12 @@ public class SessionVersionJsonTest {
   }
 
   @Test
-  public void testSessionVersionsDeserializeFromCreateAndStatusResponses() throws Exception {
+  public void testSessionAndProtocolVersionsDeserializeFromCreateAndStatusResponses()
+      throws Exception {
     CreateSessionResponse createResponse =
         objectMapper.readValue(
-            "{\"session_id\":\"session\",\"session_version\":{\"version_id\":7}}",
+            "{\"session_id\":\"session\",\"session_version\":{\"version_id\":7},"
+                + "\"negotiated_protocol_version\":42248}",
             CreateSessionResponse.class);
     StatementStatus status =
         objectMapper.readValue(
@@ -38,6 +40,7 @@ public class SessionVersionJsonTest {
             StatementStatus.class);
 
     assertEquals(7L, createResponse.getSessionVersion().getVersionId());
+    assertEquals(42248L, createResponse.getNegotiatedProtocolVersion());
     assertEquals(9L, status.getSessionVersion().getVersionId());
   }
 }

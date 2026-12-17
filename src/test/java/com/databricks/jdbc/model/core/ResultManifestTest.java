@@ -21,4 +21,11 @@ public class ResultManifestTest {
             .get("is_native_metadata_result")
             .booleanValue());
   }
+
+  @Test
+  void testNumericColumnBasedSetFormat() throws Exception {
+    ResultManifest manifest = new ObjectMapper().readValue("{\"format\":6}", ResultManifest.class);
+
+    assertEquals(Format.COLUMN_BASED_SET, manifest.getFormat());
+  }
 }

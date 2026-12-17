@@ -33,6 +33,8 @@ import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
+import com.databricks.jdbc.model.core.ColumnVector;
+import com.databricks.jdbc.model.core.ColumnarData;
 import com.databricks.jdbc.model.core.Format;
 import com.databricks.jdbc.model.core.ResultData;
 import com.databricks.jdbc.model.core.ResultManifest;
@@ -187,10 +189,13 @@ public class DatabricksResultSetTest {
     assertTrue(resultSet.next());
     assertFalse(resultSet.isAfterLast());
     assertTrue(resultSet.isLast());
+    assertEquals(1, resultSet.getRow());
     assertTrue(resultSet.hasUpdateCount());
     assertSame(chunkProvider, resultSet.getChunkProvider().orElseThrow());
     assertFalse(resultSet.next());
     assertTrue(resultSet.isAfterLast());
+    assertFalse(resultSet.isLast());
+    assertEquals(0, resultSet.getRow());
   }
 
   @Test
@@ -2446,6 +2451,71 @@ public class DatabricksResultSetTest {
     // After truncation: cursor is logically after last row
     assertTrue(resultSet.isAfterLast(), "isAfterLast() should be true after truncation");
     assertEquals(0, resultSet.getRow(), "getRow() should return 0 when cursor is after last row");
+  }
+
+  private DatabricksResultSet getSeaColumnarResultSet(String... values) throws SQLException {
+    when(session.getConnectionContext()).thenReturn(databricksConnectionContext);
+    when(databricksConnectionContext.getThriftMaxBatchesInMemory()).thenReturn(2);
+    ResultManifest manifest =
+        new ResultManifest()
+            .setFormat(Format.COLUMN_BASED_SET)
+            .setSchema(
+                new ResultSchema()
+                    .setColumnCount(1L)
+                    .setColumns(
+                        List.of(
+                            new ColumnInfo()
+                                .setName("value")
+                                .setPosition(0L)
+                                .setTypeName(ColumnInfoTypeName.STRING)
+                                .setTypeText("STRING")
+                                .setTypePrecision(0L)
+                                .setTypeScale(0L))));
+    ResultData data =
+        new ResultData()
+            .setColumnarData(
+                new ColumnarData()
+                    .setColumns(
+                        List.of(
+                            new ColumnVector()
+                                .setStringValues(
+                                    new ColumnVector.Values<>(Arrays.asList(values))))));
+    return new DatabricksResultSet(
+        new StatementStatus().setState(StatementState.SUCCEEDED),
+        STATEMENT_ID,
+        data,
+        manifest,
+        StatementType.QUERY,
+        session,
+        null);
+  }
+
+  @Test
+  void testSeaColumnarCursorStateAfterLastRow() throws Exception {
+    DatabricksResultSet resultSet = getSeaColumnarResultSet("value");
+
+    assertTrue(resultSet.next());
+    assertTrue(resultSet.isFirst());
+    assertTrue(resultSet.isLast());
+    assertFalse(resultSet.isAfterLast());
+    assertEquals(1, resultSet.getRow());
+    assertFalse(resultSet.next());
+    assertTrue(resultSet.isAfterLast());
+    assertFalse(resultSet.isFirst());
+    assertFalse(resultSet.isLast());
+    assertEquals(0, resultSet.getRow());
+    resultSet.close();
+  }
+
+  @Test
+  void testEmptySeaColumnarResultIsNeverAfterLast() throws Exception {
+    DatabricksResultSet resultSet = getSeaColumnarResultSet();
+
+    assertFalse(resultSet.isAfterLast());
+    assertFalse(resultSet.next());
+    assertFalse(resultSet.isAfterLast());
+    assertFalse(resultSet.isLast());
+    resultSet.close();
   }
 
   @Test

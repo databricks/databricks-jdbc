@@ -1088,22 +1088,33 @@ public class ArrowResultTest {
   }
 
   @Test
-  public void testBoundedSeaApiUsesSeaInlineProviderForHybridInlineResult() throws Exception {
+  public void testApcInlineContinuationUsesPagedArrowChunkProvider() throws Exception {
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "0");
+    props.setProperty("EnableQueryResultDownload", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
+    assertFalse(connectionContext.isBoundedSeaApiEnabled());
+    assertInlineContinuationUsesPagedArrowChunkProvider(connectionContext);
+  }
+
+  @Test
+  public void testBoundedSeaApiInlineContinuationUsesPagedArrowChunkProvider() throws Exception {
     Properties props = new Properties();
     props.setProperty("UseBoundedSeaApi", "1");
-    props.setProperty("EnableQueryResultDownload", "1");
+    props.setProperty("EnableQueryResultDownload", "0");
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContextFactory.create(JDBC_URL, props);
+    assertTrue(connectionContext.isBoundedSeaApiEnabled());
+    assertFalse(connectionContext.isAllPurposeCluster());
+    assertInlineContinuationUsesPagedArrowChunkProvider(connectionContext);
+  }
+
+  private void assertInlineContinuationUsesPagedArrowChunkProvider(
+      IDatabricksConnectionContext connectionContext) throws Exception {
     DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
 
-    Schema schema = createTestSchema();
-    Object[][] testData = createTestData(schema, (int) rowsInChunk);
-    byte[] attachment;
-    try (RootAllocator allocator = new RootAllocator(Integer.MAX_VALUE)) {
-      File arrowFile = createTestArrowFile("HybridInlineTestFile", schema, testData, allocator);
-      attachment = Files.readAllBytes(arrowFile.toPath());
-      Files.deleteIfExists(arrowFile.toPath());
-    }
+    byte[] attachment = createInlineArrowAttachment();
 
     ResultManifest resultManifest =
         new ResultManifest()
@@ -1134,6 +1145,52 @@ public class ArrowResultTest {
     }
     assertEquals(rowsInChunk * 2, rowCount);
     assertDoesNotThrow(result::close);
+  }
+
+  @Test
+  public void testApcInlineContinuationEndsOnChunklessEmptyPage() throws Exception {
+    Properties props = new Properties();
+    props.setProperty("UseBoundedSeaApi", "0");
+    props.setProperty("EnableQueryResultDownload", "0");
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(CLUSTER_JDBC_URL, props);
+    DatabricksSession localSession = new DatabricksSession(connectionContext, mockedSdkClient);
+
+    ResultManifest resultManifest =
+        new ResultManifest()
+            .setResultCompression(CompressionCodec.NONE)
+            .setSchema(new ResultSchema().setColumns(new ArrayList<>()).setColumnCount(0L));
+    ResultData initialResultData = new ResultData();
+    initialResultData.setAttachment(createInlineArrowAttachment());
+    initialResultData.setRowCount(rowsInChunk);
+    initialResultData.setRowOffset(0L);
+    initialResultData.setNextChunkIndex(1L);
+    // Zero-row continuation: proto3 JSON omits the attachment, row_count and next_chunk_index.
+    when(mockedSdkClient.getResultChunksData(STATEMENT_ID, 1L, rowsInChunk))
+        .thenReturn(new ResultData());
+
+    ArrowResult result =
+        new ArrowResult(
+            resultManifest, initialResultData, STATEMENT_ID, localSession, mockHttpClient);
+
+    assertInstanceOf(PagedArrowChunkProvider.class, result.getChunkProvider());
+    long rowCount = 0;
+    while (result.next()) {
+      rowCount++;
+    }
+    assertEquals(rowsInChunk, rowCount);
+    assertDoesNotThrow(result::close);
+  }
+
+  private byte[] createInlineArrowAttachment() throws Exception {
+    Schema schema = createTestSchema();
+    Object[][] testData = createTestData(schema, (int) rowsInChunk);
+    try (RootAllocator allocator = new RootAllocator(Integer.MAX_VALUE)) {
+      File arrowFile = createTestArrowFile("InlineTestFile", schema, testData, allocator);
+      byte[] attachment = Files.readAllBytes(arrowFile.toPath());
+      Files.deleteIfExists(arrowFile.toPath());
+      return attachment;
+    }
   }
 
   @Test

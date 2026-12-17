@@ -14,14 +14,14 @@ public class DriverUtilTest {
   public void testGetDriverVersion() {
     String version = DriverUtil.getDriverVersion();
     assertNotNull(version);
-    assertEquals("3.4.6", version);
+    assertEquals("3.5.0", version);
   }
 
   @Test
   public void testGetDriverVersionWithoutOSSSuffix() {
     String version = DriverUtil.getDriverVersionWithoutOSSSuffix();
     assertNotNull(version);
-    assertEquals("3.4.6", version);
+    assertEquals("3.5.0", version);
   }
 
   @Test
@@ -40,7 +40,7 @@ public class DriverUtilTest {
   @Test
   public void testGetDriverMinorVersion() {
     int minorVersion = DriverUtil.getDriverMinorVersion();
-    assertEquals(4, minorVersion);
+    assertEquals(5, minorVersion);
   }
 
   @Test
