@@ -190,6 +190,40 @@ public class DatabricksHttpRetryHandlerTest {
   }
 
   @Test
+  void zeroRetryAfterWaitsOneSecondAndAdvancesBudget() throws IOException {
+    when(mockConnectionContext.shouldRetryRateLimitError()).thenReturn(true);
+    when(mockConnectionContext.getRateLimitRetryTimeout()).thenReturn(1);
+    HttpRequest request = createRequest("GET", "/api/data");
+    httpContext.setAttribute(HttpCoreContext.HTTP_REQUEST, request);
+
+    HttpResponse response = createResponse(HttpStatus.SC_TOO_MANY_REQUESTS, "0");
+    assertThrows(
+        DatabricksRetryHandlerException.class, () -> retryHandler.process(response, httpContext));
+    assertEquals(0, httpContext.getAttribute(RETRY_INTERVAL_KEY));
+
+    // Retry-After: 0 is treated as 1 s so the budget advances and retries stay bounded.
+    assertTrue(
+        retryHandler.retryRequest(
+            new DatabricksRetryHandlerException("Test", HttpStatus.SC_TOO_MANY_REQUESTS),
+            1,
+            httpContext));
+    assertEquals(1, sleepDurations.size());
+    assertEquals(1000L, sleepDurations.get(0));
+    assertEquals(
+        1L, ((Long) httpContext.getAttribute(RATE_LIMIT_ACCUMULATED_TIME_KEY)).longValue());
+
+    // The charged second has used up the 1 s budget, so the next retry is refused.
+    assertFalse(
+        retryHandler.retryRequest(
+            new DatabricksRetryHandlerException("Test", HttpStatus.SC_TOO_MANY_REQUESTS),
+            2,
+            httpContext));
+    assertEquals(1, sleepDurations.size());
+    assertEquals(
+        1L, ((Long) httpContext.getAttribute(RATE_LIMIT_ACCUMULATED_TIME_KEY)).longValue());
+  }
+
+  @Test
   void testExponentialBackoffDelay() {
     // Test exponential backoff for non-503/429 status codes
     long delay1 =
