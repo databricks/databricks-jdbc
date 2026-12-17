@@ -31,9 +31,11 @@ import com.databricks.jdbc.dbclient.impl.thrift.DatabricksThriftServiceClient;
 import com.databricks.jdbc.exception.DatabricksRateLimitException;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksTimeoutException;
+import com.databricks.jdbc.log.LogCapture;
 import com.databricks.jdbc.model.client.sqlexec.*;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementRequest;
 import com.databricks.jdbc.model.client.sqlexec.ExecuteStatementResponse;
+import com.databricks.jdbc.model.client.thrift.generated.TProtocolVersion;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.Disposition;
 import com.databricks.jdbc.model.core.Format;
@@ -53,6 +55,7 @@ import com.databricks.sdk.core.http.Response;
 import com.databricks.sdk.service.sql.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
 import java.io.IOException;
@@ -536,6 +539,37 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
+  public void testApcCreateSessionPersistsNegotiatedProtocolVersion() throws Exception {
+    when(apiClient.execute(any(Request.class), eq(CreateSessionResponse.class)))
+        .thenReturn(
+            createSessionResponse()
+                .setNegotiatedProtocolVersion(
+                    (long) TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V10.getValue()));
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    assertFalse(databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
+
+    databricksSdkClient.createSession(allPurposeCluster, null, null, null);
+
+    assertTrue(databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
+  }
+
+  @ParameterizedTest
+  @CsvSource({",false", "42249,false", "42250,true", "42251,true"})
+  public void testApcNativeBatchCapabilityRequiresV10(Long protocolVersion, boolean expected)
+      throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(protocolVersion);
+
+    assertEquals(expected, databricksSdkClient.supportsNativeParameterBatching(allPurposeCluster));
+  }
+
+  @Test
   public void testApcDeleteSessionCarriesBackendComputeOnHttpWire() throws Exception {
     AtomicReference<String> method = new AtomicReference<>();
     AtomicReference<String> rawQuery = new AtomicReference<>();
@@ -582,30 +616,45 @@ public class DatabricksSdkClientTest {
     }
   }
 
-  @Test
-  public void testApcCreateSessionPreservesResultDownloadOptOut() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"true,0,0", "true,0,1", "true,1,1", "false,0,1", "false,0,0", "false,1,1"})
+  public void testCreateSessionCloudFetchConfigs(boolean apc, int download, int bounded)
+      throws Exception {
     useRealJsonSerialization();
     setupSessionMocks();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
-            APC_JDBC_URL + "EnableQueryResultDownload=0;UseBoundedSeaApi=0;", new Properties());
+            (apc ? APC_JDBC_URL : JDBC_URL)
+                + "EnableQueryResultDownload="
+                + download
+                + ";UseBoundedSeaApi="
+                + bounded
+                + ";",
+            new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
 
-    databricksSdkClient.createSession(allPurposeCluster, null, null, Map.of("timezone", "UTC"));
+    databricksSdkClient.createSession(
+        apc ? allPurposeCluster : warehouse, null, null, Map.of("timezone", "UTC"));
 
     ArgumentCaptor<Request> createCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(createCaptor.capture(), eq(CreateSessionResponse.class));
     JsonNode sessionConfigs =
         new ObjectMapper().readTree(createCaptor.getValue().getBodyString()).path("session_confs");
-    assertEquals("false", sessionConfigs.path("can_cloud_download").asText());
-    assertEquals("UTC", sessionConfigs.path("timezone").asText());
+    ObjectNode expected = new ObjectMapper().createObjectNode().put("timezone", "UTC");
+    if (download == 0 && apc) {
+      expected.put("spark.thriftserver.cloudfetch.enabled", "false");
+      expected.put("spark.thriftserver.cloudStoreBasedRowSet.enabled", "false");
+    } else if (download == 0 && bounded == 1) {
+      expected.put("can_cloud_download", "false");
+    }
+    assertEquals(expected, sessionConfigs);
   }
 
-  @ParameterizedTest(name = "cloudFetch={0}, disposition={1}")
-  @CsvSource({"true, INLINE_OR_EXTERNAL_LINKS", "false, INLINE"})
-  public void testApcExecuteStatementUsesNativeArrowBatchRequest(
-      boolean cloudFetchEnabled, String expectedDisposition) throws Exception {
+  @ParameterizedTest(name = "cloudFetch={0}")
+  @ValueSource(booleans = {true, false})
+  public void testApcExecuteStatementUsesNativeArrowBatchRequest(boolean cloudFetchEnabled)
+      throws Exception {
     useRealJsonSerialization();
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(
@@ -642,11 +691,71 @@ public class DatabricksSdkClientTest {
     assertEquals(SESSION_ID, body.path("session_id").asText());
     assertEquals("SELECT 1", body.path("statement").asText());
     assertEquals("ARROW_BATCH", body.path("format").asText());
-    assertEquals(expectedDisposition, body.path("disposition").asText());
+    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
     assertEquals("NONE", body.path("result_compression").asText());
     assertEquals("CONTINUE", body.path("on_wait_timeout").asText());
     JsonNode waitTimeout = body.get("wait_timeout");
     assertTrue(waitTimeout == null || waitTimeout.isNull() || "0s".equals(waitTimeout.asText()));
+  }
+
+  private static Stream<MetadataOperationType> apcMetadataFormatCases() {
+    List<MetadataOperationType> operationTypes = new ArrayList<>();
+    operationTypes.add(null);
+    operationTypes.addAll(EnumSet.allOf(MetadataOperationType.class));
+    return operationTypes.stream();
+  }
+
+  @ParameterizedTest(name = "metadataOperationType={0}")
+  @MethodSource("apcMetadataFormatCases")
+  public void testApcMetadataRequestedFormatForEveryOperationType(
+      MetadataOperationType metadataOperationType) throws Exception {
+    // Explicit expectation independent of the enum flags: the server rejects APC metadata
+    // requests whose format does not match native (ARROW_STREAM) vs SQL-based (ARROW_BATCH).
+    boolean expectNative =
+        metadataOperationType != null
+            && EnumSet.of(
+                    MetadataOperationType.GET_CATALOGS,
+                    MetadataOperationType.GET_SCHEMAS,
+                    MetadataOperationType.GET_TABLES,
+                    MetadataOperationType.GET_COLUMNS,
+                    MetadataOperationType.GET_FUNCTIONS,
+                    MetadataOperationType.GET_PRIMARY_KEYS,
+                    MetadataOperationType.GET_CROSS_REFERENCE)
+                .contains(metadataOperationType);
+    useRealJsonSerialization();
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.LZ4_FRAME);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
+
+    databricksSdkClient.executeStatement(
+        "SELECT 1",
+        allPurposeCluster,
+        Collections.emptyMap(),
+        StatementType.METADATA,
+        session,
+        null,
+        metadataOperationType);
+
+    ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
+    verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
+    Request transportRequest = transportCaptor.getValue();
+    JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
+    assertEquals(expectNative ? "ARROW_STREAM" : "ARROW_BATCH", body.path("format").asText());
+    assertEquals("INLINE_OR_EXTERNAL_LINKS", body.path("disposition").asText());
+    assertEquals(expectNative ? "LZ4_FRAME" : "NONE", body.path("result_compression").asText());
+    assertEquals(
+        metadataOperationType == null ? null : metadataOperationType.getHeaderValue(),
+        transportRequest.getHeaders().get("X-Databricks-Metadata-Operation-Type"));
   }
 
   @Test
@@ -695,6 +804,8 @@ public class DatabricksSdkClientTest {
         DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(
+        (long) TProtocolVersion.SPARK_CLI_SERVICE_PROTOCOL_V8.getValue());
     IDatabricksSession session = mock(IDatabricksSession.class);
     when(session.getSessionId()).thenReturn(SESSION_ID);
     when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
@@ -724,6 +835,36 @@ public class DatabricksSdkClientTest {
     }
     assertEquals("100", parametersByOrdinal.get(1).getValue());
     assertEquals("value", parametersByOrdinal.get(4).getValue());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(longs = 42247L)
+  public void testApcOmitsStatementParametersWithoutV8(Long protocolVersion) throws Exception {
+    useRealJsonSerialization();
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(protocolVersion);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
+
+    databricksSdkClient.executeStatement(
+        STATEMENT, allPurposeCluster, sqlParams, StatementType.QUERY, session, null, null);
+
+    ArgumentCaptor<ExecuteStatementRequest> captor =
+        ArgumentCaptor.forClass(ExecuteStatementRequest.class);
+    verify(apiClient).serialize(captor.capture());
+    assertEquals(STATEMENT, captor.getValue().getStatement());
+    assertNull(captor.getValue().getParameters());
   }
 
   @Test
@@ -794,19 +935,30 @@ public class DatabricksSdkClientTest {
     when(apiClient.execute(any(Request.class), eq(GetStatementResponse.class)))
         .thenReturn(statementResponse);
 
-    ImmutableSessionInfo sessionInfo =
-        databricksSdkClient.createSession(allPurposeCluster, null, null, null);
-    databricksSdkClient.executeStatement(
-        "SELECT 1",
-        allPurposeCluster,
-        Collections.emptyMap(),
-        StatementType.QUERY,
-        session,
-        null,
-        null);
-    databricksSdkClient.getStatementResult(STATEMENT_ID, session, null);
-    databricksSdkClient.closeStatement(STATEMENT_ID);
-    databricksSdkClient.deleteSession(sessionInfo);
+    StatementId apcStatementId =
+        StatementId.forAllPurposeCluster(
+            STATEMENT_ID.toSQLExecStatementId(), (AllPurposeCluster) allPurposeCluster);
+    String diagnosticOutput;
+    try (LogCapture logs = new LogCapture()) {
+      ImmutableSessionInfo sessionInfo =
+          databricksSdkClient.createSession(allPurposeCluster, null, null, null);
+      databricksSdkClient.executeStatement(
+          "SELECT 1",
+          allPurposeCluster,
+          Collections.emptyMap(),
+          StatementType.QUERY,
+          session,
+          null,
+          null);
+      databricksSdkClient.getStatementResult(apcStatementId, session, null);
+      databricksSdkClient.closeStatement(apcStatementId);
+      databricksSdkClient.deleteSession(sessionInfo);
+      diagnosticOutput = logs.getOutput();
+    }
+
+    assertTrue(diagnosticOutput.contains(STATEMENT_ID.toSQLExecStatementId()));
+    assertTrue(diagnosticOutput.contains(allPurposeCluster.toString()));
+    assertFalse(diagnosticOutput.contains(apcStatementId.toString()));
 
     ArgumentCaptor<Request> requestCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient, times(5)).execute(requestCaptor.capture(), any());
@@ -843,8 +995,18 @@ public class DatabricksSdkClientTest {
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
     when(apiClient.execute(any(Request.class), eq(ResultData.class))).thenReturn(new ResultData());
 
-    databricksSdkClient.getResultChunksData(STATEMENT_ID, 0);
-    databricksSdkClient.cancelStatement(STATEMENT_ID);
+    StatementId apcStatementId =
+        StatementId.forAllPurposeCluster(
+            STATEMENT_ID.toSQLExecStatementId(), (AllPurposeCluster) allPurposeCluster);
+    String diagnosticOutput;
+    try (LogCapture logs = new LogCapture()) {
+      databricksSdkClient.getResultChunksData(apcStatementId, 0);
+      databricksSdkClient.cancelStatement(apcStatementId);
+      diagnosticOutput = logs.getOutput();
+    }
+
+    assertTrue(diagnosticOutput.contains(STATEMENT_ID.toSQLExecStatementId()));
+    assertFalse(diagnosticOutput.contains(apcStatementId.toString()));
 
     ArgumentCaptor<Request> resultCaptor = ArgumentCaptor.forClass(Request.class);
     verify(apiClient).execute(resultCaptor.capture(), eq(ResultData.class));
@@ -1073,7 +1235,7 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testCreateSessionRateLimitRedactsApcIdentifiers() throws Exception {
+  public void testCreateSessionRateLimitIncludesApcIdentifiers() throws Exception {
     DatabricksError rateLimit = new DatabricksError("429", "Too many requests", 429);
     when(apiClient.execute(any(Request.class), eq(CreateSessionResponse.class)))
         .thenThrow(rateLimit);
@@ -1087,9 +1249,7 @@ public class DatabricksSdkClientTest {
         assertThrows(
             DatabricksRateLimitException.class, () -> client.createSession(apc, null, null, null));
 
-    assertTrue(error.getMessage().contains("Compute target: all-purpose cluster"));
-    assertFalse(error.getMessage().contains("org-secret-id"));
-    assertFalse(error.getMessage().contains("cluster-secret-id"));
+    assertTrue(error.getMessage().contains(apc.toString()));
   }
 
   @Test
@@ -1254,24 +1414,13 @@ public class DatabricksSdkClientTest {
   }
 
   @Test
-  public void testNativeBatchCapabilityIsWarehouseOnly() throws Exception {
+  public void testExecuteStatementBatchRejectsApcBeforeV10() throws Exception {
     IDatabricksConnectionContext connectionContext =
         DatabricksConnectionContext.parse(JDBC_URL, new Properties());
     DatabricksSdkClient databricksSdkClient =
         new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
-
-    assertTrue(databricksSdkClient.supportsNativeParameterBatching(warehouse));
-    assertFalse(
-        databricksSdkClient.supportsNativeParameterBatching(
-            new AllPurposeCluster("org", "cluster")));
-  }
-
-  @Test
-  public void testExecuteStatementBatchRejectsAllPurposeCluster() throws Exception {
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
-    DatabricksSdkClient databricksSdkClient =
-        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(42249L);
+    AllPurposeCluster cluster = new AllPurposeCluster("org", "cluster");
     List<BatchParameterSet> parameterSets =
         List.of(BatchParameterSet.from(Map.of(1, getSqlParam(1, 1, DatabricksTypeUtil.INT))));
 
@@ -1280,12 +1429,67 @@ public class DatabricksSdkClientTest {
         () ->
             databricksSdkClient.executeStatementBatch(
                 "INSERT INTO target VALUES (?)",
-                new AllPurposeCluster("org", "cluster"),
+                cluster,
                 parameterSets,
                 StatementType.UPDATE,
                 null,
                 null));
     verify(apiClient, never()).serialize(any());
+  }
+
+  @Test
+  public void testApcExecuteStatementBatchSendsParameterSets() throws Exception {
+    useRealJsonSerialization();
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(APC_JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+    databricksSdkClient.setNegotiatedProtocolVersion(42250L);
+    IDatabricksSession session = mock(IDatabricksSession.class);
+    when(session.getSessionId()).thenReturn(SESSION_ID);
+    when(session.getCompressionCodec()).thenReturn(CompressionCodec.NONE);
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(apiClient.execute(any(Request.class), eq(ExecuteStatementResponse.class)))
+        .thenReturn(
+            new ExecuteStatementResponse()
+                .setStatementId(STATEMENT_ID.toSQLExecStatementId())
+                .setStatus(new StatementStatus().setState(StatementState.SUCCEEDED)));
+    List<BatchParameterSet> parameterSets =
+        List.of(
+            BatchParameterSet.from(
+                Map.of(
+                    1,
+                    getSqlParam(1, 1, DatabricksTypeUtil.INT),
+                    2,
+                    getSqlParam(2, "first", DatabricksTypeUtil.STRING))),
+            BatchParameterSet.from(
+                Map.of(
+                    1,
+                    getSqlParam(1, 2, DatabricksTypeUtil.INT),
+                    2,
+                    getSqlParam(2, "second", DatabricksTypeUtil.STRING))));
+
+    databricksSdkClient.executeStatementBatch(
+        "INSERT INTO target VALUES (?, ?)",
+        allPurposeCluster,
+        parameterSets,
+        StatementType.UPDATE,
+        session,
+        null);
+
+    ArgumentCaptor<Request> transportCaptor = ArgumentCaptor.forClass(Request.class);
+    verify(apiClient).execute(transportCaptor.capture(), eq(ExecuteStatementResponse.class));
+    Request transportRequest = transportCaptor.getValue();
+    assertApcComputeBody(transportRequest);
+    JsonNode body = new ObjectMapper().readTree(transportRequest.getBodyString());
+    assertEquals(SESSION_ID, body.path("session_id").asText());
+    JsonNode topLevelParameters = body.get("parameters");
+    assertTrue(topLevelParameters == null || topLevelParameters.isNull(), body.toString());
+    JsonNode sentSets = body.get("parameter_sets");
+    assertNotNull(sentSets, body.toString());
+    assertEquals(2, sentSets.size());
+    assertEquals("first", sentSets.get(0).path("parameters").get(1).path("value").asText());
+    assertEquals("second", sentSets.get(1).path("parameters").get(1).path("value").asText());
   }
 
   @Test
@@ -2697,6 +2901,19 @@ public class DatabricksSdkClientTest {
     StatementStatus status = new StatementStatus().setState(StatementState.RUNNING);
 
     when(apiClient.execute(any(Request.class), eq(StatementStatus.class))).thenReturn(status);
+
+    assertTrue(databricksSdkClient.checkStatementAlive(STATEMENT_ID));
+  }
+
+  @Test
+  public void testCheckStatementAlive_nullStateAssumesAlive() throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+    DatabricksSdkClient databricksSdkClient =
+        new DatabricksSdkClient(connectionContext, statementExecutionService, apiClient);
+
+    when(apiClient.execute(any(Request.class), eq(StatementStatus.class)))
+        .thenReturn(new StatementStatus());
 
     assertTrue(databricksSdkClient.checkStatementAlive(STATEMENT_ID));
   }

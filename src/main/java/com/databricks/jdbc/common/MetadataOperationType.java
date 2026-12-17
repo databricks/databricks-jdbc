@@ -28,6 +28,11 @@ public enum MetadataOperationType {
     return headerValue;
   }
 
+  /**
+   * Returns whether this operation runs as native Thrift metadata. On warehouses this controls the
+   * thrift-native metadata header; on all-purpose clusters native operations request {@code
+   * ARROW_STREAM} and all others request {@code ARROW_BATCH}.
+   */
   public boolean isThriftNativeSupported() {
     return thriftNativeSupported;
   }

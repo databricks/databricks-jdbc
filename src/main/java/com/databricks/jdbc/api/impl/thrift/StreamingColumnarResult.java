@@ -66,14 +66,18 @@ public class StreamingColumnarResult implements IExecutionResult {
       IDatabricksStatementInternal statement,
       IDatabricksSession session)
       throws DatabricksSQLException {
+    this(initialResponse, new ThriftBatchFetcherImpl(session, statement), session);
+  }
 
+  /** Creates a columnar result backed by a caller-provided batch fetcher. */
+  public StreamingColumnarResult(
+      TFetchResultsResp initialResponse, ThriftBatchFetcher fetcher, IDatabricksSession session)
+      throws DatabricksSQLException {
     this.globalRowIndex = -1;
     this.currentBatchRowIndex = -1;
     this.hasReachedEnd = false;
     this.isClosed = false;
 
-    // Create batch fetcher and type-safe generic provider
-    ThriftBatchFetcher fetcher = new ThriftBatchFetcherImpl(session, statement);
     this.provider =
         ThriftStreamingProvider.forColumnar(
             fetcher,
@@ -171,8 +175,8 @@ public class StreamingColumnarResult implements IExecutionResult {
     if (currentBatch != null && currentBatchRowIndex >= batchRowCount) {
 
       // Try to move to next batch
-      if (provider.hasNextBatch()) {
-        provider.nextBatch();
+      // nextBatch() skips and releases empty batches; false means no non-empty batch remains.
+      if (provider.hasNextBatch() && provider.nextBatch()) {
         currentBatch = provider.getCurrentBatch();
         currentBatchRowIndex = 0;
 
