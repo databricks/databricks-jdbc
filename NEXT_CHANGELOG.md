@@ -9,6 +9,7 @@
 - Updated bundled Jackson to 2.21.10 to address CVE-2026-142548, CVE-2026-142547, CVE-2026-150521, and CVE-2026-142546.
 
 ### Fixed
+- Report the destination and cause when JUL cannot create its log directory and falls back to stdout.
 
 ---
 *Note: When making changes, please add your change under the appropriate section
