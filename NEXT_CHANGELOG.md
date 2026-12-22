@@ -9,6 +9,7 @@
 - Updated bundled Jackson to 2.21.10 to address CVE-2026-142548, CVE-2026-142547, CVE-2026-150521, and CVE-2026-142546.
 
 ### Fixed
+- `setLargeMaxRows()` values above `Integer.MAX_VALUE` now return up to the requested number of rows on Thrift and SEA instead of a wrapped smaller limit. `getMaxRows()` returns `Integer.MAX_VALUE` for such values.
 
 ---
 *Note: When making changes, please add your change under the appropriate section
