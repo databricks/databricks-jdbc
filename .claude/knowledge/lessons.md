@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- distilled-through: none -->
+<!-- distilled-through: 2026-12-22 -->
 
 ## JDBC contracts and configuration
 - L-0001 (1×, log:2026-08-14): Types.FLOAT maps to DOUBLE and 8-byte wire values; only Types.REAL is single precision. The declared SQL target type drives wire typing.
@@ -52,9 +52,10 @@
 - L-0043 (2×, #1683): Preserve the original error across recovery failures, including unchecked failures; inspect getSuppressed when suppression holds the original exception.
 - L-0044 (1×, #1709): UserAgent.sanitize performs replacement without IllegalArgumentException; withOtherInfo key validation is the throwing operation.
 - L-0045 (1×, #1762): Log statement IDs through loggableStatementId and select status fields lazily; raw generated Thrift toString output can expose secrets.
-- L-0046 (1×, #1762): Capture fully formatted JUL messages with SimpleFormatter.formatMessage so negative secret-logging tests cannot pass on unexpanded parameters.
+- L-0046 (2×, #1873 #1762): Capture fully formatted JUL messages with SimpleFormatter.formatMessage, and positively assert the new log representation alongside forbidden content so tests fail on revert.
 - L-0047 (1×, #1762): JdbcLogger uses {} placeholders under both JUL and SLF4J; avoid printf placeholders.
 - L-0048 (1×, #1625): Register each new DatabricksMetricsTimed client method in TelemetryHelper.mapMethodToOperationType and test the mapping.
+- L-0146 (1×, #1873): Log compute resources via their own toString on both SEA and Thrift paths; avoid per-call-site labels so diagnostics keep one format.
 
 ## Concurrency and caching
 - L-0049 (1×, #1670): Mark singleton initialization complete only after useful configuration is installed; disabled, failed or reentrant attempts must remain retryable.
@@ -69,6 +70,7 @@
 - L-0058 (1×, #1776): Lazy-init holders must preserve computeIfAbsent failure/retry semantics. Remove failed holders conditionally and test concurrent removal and same-thread reentry.
 - L-0059 (1×, #1772): Cancel timed-out or interrupted futures, restore the interrupt flag, and document queue time and separate sequential wait budgets.
 - L-0060 (1×, #1778): Shared HTTP-response cache keys must include every TLS trust input. Cache only valid 200 responses without credentials or cross-origin/path redirects; vary each key input in tests.
+- L-0145 (1×, #1873): Set batch metadata, counters and terminal flags before publishing a batch to a map/queue consumers poll; cover the terminal empty batch with a producer/consumer test.
 
 ## Verification and dependencies
 - L-0061 (1×, #1582): Required workflows must handle merge_group. Skip jobs requiring pull_request fields in queue events while retaining their PR-time gate.
@@ -80,6 +82,7 @@
 - L-0067 (1×, #1753): Before offline Maven tests, warm Surefire providers and matching junit-platform-launcher, normalize repository IDs, and keep bot warm-up checks best-effort.
 - L-0068 (2×, #1790 #1808 #1811): Performance regressions must fail on revert. Use warmed hot-path call assertions and differential tests against the old iterator/state machine, including random inputs and call orders.
 - L-0069 (1×, #1633): Ordering tests need ignoreArrayOrder=false and distinguishable per-element values; identical elements or update counts cannot detect reordering.
+- L-0147 (1×, #1894): Jackson 2.20+ publishes jackson-annotations as major.minor only; import jackson-bom and give annotations its own version property instead of the patch-level jackson.version.
 
 ## Bot workflow
 - L-0070 (1×, log:2026-08-14): Keep diagnosis/plan phases read-only; defer file creation and edits to the author_tests/fix phases.
