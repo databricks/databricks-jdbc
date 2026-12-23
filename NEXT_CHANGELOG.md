@@ -7,6 +7,7 @@
 ### Updated
 - Updated bundled Netty to 4.2.22.Final to address CVE-2026-147424, CVE-2026-147409, CVE-2026-147416, and CVE-2026-147413.
 - Updated bundled Jackson to 2.21.10 to address CVE-2026-142548, CVE-2026-142547, CVE-2026-150521, and CVE-2026-142546.
+- Reduced the per-cell cost of `getObject()` on Arrow results, especially for STRING and DECIMAL columns. Returned values are unchanged.
 
 ### Fixed
 
