@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import org.junit.jupiter.api.Tag;
@@ -214,6 +215,30 @@ public class DatabricksArrowBufTest {
           slice.getByte(i),
           "Readable bytes should be correct at index " + i);
     }
+
+    // Bulk reads through the slice must honor the slice offset and the destination index.
+    final int sliceLength = (int) slice.capacity();
+    byte[] expected = new byte[sliceLength];
+    for (int i = 0; i < sliceLength; i++) {
+      expected[i] = getByteValue(sliceStartIndex + i);
+    }
+    byte[] whole = new byte[sliceLength];
+    slice.getBytes(0, whole, 0, sliceLength);
+    assertArrayEquals(expected, whole, "Bulk read of the slice should match the parent bytes");
+
+    final int k = sliceLength / 2;
+    final int dstIndex = 3;
+    byte[] partial = new byte[dstIndex + sliceLength - k];
+    slice.getBytes(k, partial, dstIndex, sliceLength - k);
+    assertArrayEquals(
+        Arrays.copyOfRange(expected, k, sliceLength),
+        Arrays.copyOfRange(partial, dstIndex, partial.length),
+        "Bulk read at a slice index into a destination index should match the parent bytes");
+
+    assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> slice.getBytes(slice.capacity() - 1, new byte[2], 0, 2),
+        "Bulk read past the end of the slice should fail");
   }
 
   /** Should fail on incorrect indices. */
