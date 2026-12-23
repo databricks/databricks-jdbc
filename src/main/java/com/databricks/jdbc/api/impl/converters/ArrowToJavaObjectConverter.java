@@ -13,6 +13,8 @@ import com.databricks.jdbc.model.core.ColumnInfoTypeName;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -24,13 +26,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Function;
+import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.vector.DateDayVector;
+import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.TimeMicroVector;
 import org.apache.arrow.vector.TimeMilliVector;
 import org.apache.arrow.vector.TimeSecVector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
 import org.apache.arrow.vector.ValueVector;
+import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.util.Text;
@@ -38,6 +43,7 @@ import org.apache.arrow.vector.util.Text;
 public class ArrowToJavaObjectConverter {
   private static final JdbcLogger LOGGER =
       JdbcLoggerFactory.getLogger(ArrowToJavaObjectConverter.class);
+  private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
   private static final List<DateTimeFormatter> DATE_FORMATTERS =
       Arrays.asList(
@@ -133,17 +139,9 @@ public class ArrowToJavaObjectConverter {
     if (columnVector.isNull(vectorIndex)) {
       return null;
     }
-    Object object;
-    try {
-      object = columnVector.getObject(vectorIndex);
-    } catch (DateTimeException | IllegalArgumentException exception) {
-      if (requiredType == ColumnInfoTypeName.TIME
-          || columnVector.getField().getType() instanceof ArrowType.Time
-          || isTimeType(arrowMetadata)) {
-        throw TimeConverter.invalidValue(exception);
-      }
-      throw exception;
-    }
+    // getObject failures are mapped using the type and metadata supplied by the caller.
+    ColumnInfoTypeName suppliedType = requiredType;
+    String suppliedMetadata = arrowMetadata;
     if (arrowMetadata == null && requiredType == null) {
       arrowMetadata = getArrowTypeText(columnVector.getField());
     }
@@ -157,26 +155,12 @@ public class ArrowToJavaObjectConverter {
     if (logicalGeospatialType != null && !geospatialAsString) {
       requiredType = logicalGeospatialType;
     } else if (arrowMetadata != null && logicalGeospatialType == null) {
-      if (arrowMetadata.startsWith(ARRAY)) {
-        requiredType = ColumnInfoTypeName.ARRAY;
-      }
-      if (arrowMetadata.startsWith(STRUCT)) {
-        requiredType = ColumnInfoTypeName.STRUCT;
-      }
-      if (arrowMetadata.startsWith(MAP)) {
-        requiredType = ColumnInfoTypeName.MAP;
-      }
-      if (arrowMetadata.startsWith(VARIANT)) {
-        requiredType = ColumnInfoTypeName.STRING;
-      }
-      if (arrowMetadata.startsWith(TIMESTAMP)) { // for timestamp_ntz column
-        requiredType = ColumnInfoTypeName.TIMESTAMP;
-      }
-      if (arrowMetadata.startsWith(GEOMETRY)) {
-        requiredType = ColumnInfoTypeName.GEOMETRY;
-      }
-      if (arrowMetadata.startsWith(GEOGRAPHY)) {
-        requiredType = ColumnInfoTypeName.GEOGRAPHY;
+      // A TIMESTAMP prefix also covers timestamp_ntz columns, and VARIANT values are read as
+      // strings.
+      ColumnInfoTypeName typeKeyword = typeKeywordPrefix(arrowMetadata);
+      if (typeKeyword != null) {
+        requiredType =
+            typeKeyword == ColumnInfoTypeName.VARIANT ? ColumnInfoTypeName.STRING : typeKeyword;
       }
       // A collated string column (e.g. "STRING COLLATE UTF8_LCASE") is reported with a type_name
       // that does not map to any ColumnInfoTypeName, leaving requiredType null. Recover the type
@@ -184,6 +168,27 @@ public class ArrowToJavaObjectConverter {
       if (requiredType == null) {
         requiredType = recoverStringType(arrowMetadata);
       }
+    }
+    if (logicalGeospatialType == null) {
+      // Read STRING and DECIMAL cells without building an intermediate Arrow Text or a decimal
+      // string. Like Text.toString, new String replaces malformed UTF-8 with U+FFFD.
+      if (requiredType == ColumnInfoTypeName.STRING && columnVector instanceof VarCharVector) {
+        return new String(((VarCharVector) columnVector).get(vectorIndex), StandardCharsets.UTF_8);
+      }
+      if (requiredType == ColumnInfoTypeName.DECIMAL && columnVector instanceof DecimalVector) {
+        return convertToDecimal(readDecimal((DecimalVector) columnVector, vectorIndex), columnInfo);
+      }
+    }
+    Object object;
+    try {
+      object = columnVector.getObject(vectorIndex);
+    } catch (DateTimeException | IllegalArgumentException exception) {
+      if (suppliedType == ColumnInfoTypeName.TIME
+          || columnVector.getField().getType() instanceof ArrowType.Time
+          || isTimeType(suppliedMetadata)) {
+        throw TimeConverter.invalidValue(exception);
+      }
+      throw exception;
     }
     if (object == null) {
       return null;
@@ -520,19 +525,36 @@ public class ArrowToJavaObjectConverter {
   static BigDecimal convertToDecimal(Object object, ColumnInfo columnInfo)
       throws DatabricksValidationException {
     if (object instanceof Text || object instanceof Number) {
-      BigDecimal bigDecimal = new BigDecimal(object.toString());
-      Optional<Integer> bigDecimalScale =
-          columnInfo.getTypeScale() != null
-              ? Optional.of(columnInfo.getTypeScale().intValue())
-              : Optional.empty();
-      return bigDecimalScale
-          .map(scale -> bigDecimal.setScale(scale, RoundingMode.HALF_UP))
-          .orElse(bigDecimal);
+      // BigDecimal.toString round-trips exactly, so a BigDecimal is used as is.
+      BigDecimal bigDecimal =
+          object instanceof BigDecimal ? (BigDecimal) object : new BigDecimal(object.toString());
+      Long typeScale = columnInfo.getTypeScale();
+      return typeScale == null
+          ? bigDecimal
+          : bigDecimal.setScale(typeScale.intValue(), RoundingMode.HALF_UP);
     }
     String errorMessage =
         String.format("Unsupported object type for decimal conversion: %s", object.getClass());
     LOGGER.error(errorMessage);
     throw new DatabricksValidationException(errorMessage);
+  }
+
+  /**
+   * Reads a DECIMAL cell. Arrow stores the 128-bit unscaled value in native byte order, so on
+   * little-endian platforms a value whose high word is the sign extension of its low word is built
+   * from the low word. Other values, and all values on big-endian platforms, use the Arrow decoder.
+   */
+  private static BigDecimal readDecimal(DecimalVector vector, int index) {
+    if (LITTLE_ENDIAN) {
+      ArrowBuf buffer = vector.getDataBuffer();
+      long offset = (long) index * DecimalVector.TYPE_WIDTH;
+      long low = buffer.getLong(offset);
+      long high = buffer.getLong(offset + Long.BYTES);
+      if (high == (low >> 63)) {
+        return BigDecimal.valueOf(low, vector.getScale());
+      }
+    }
+    return vector.getObject(index);
   }
 
   private static <T extends Number> T convertToNumber(

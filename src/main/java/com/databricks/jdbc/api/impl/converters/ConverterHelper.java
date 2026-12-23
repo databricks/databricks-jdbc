@@ -424,6 +424,8 @@ public class ConverterHelper {
    */
   public static Object convertSqlTypeToJavaType(int columnSqlType, Object object)
       throws DatabricksSQLException {
+    // Values that already have the target class are returned as is: the converters would return
+    // the same instance or an equal one.
     switch (columnSqlType) {
       case Types.TINYINT:
         // specific java type, sql type, object
@@ -431,19 +433,28 @@ public class ConverterHelper {
       case Types.SMALLINT:
         return convertSqlTypeToSpecificJavaType(Short.class, Types.SMALLINT, object);
       case Types.INTEGER:
-        return convertSqlTypeToSpecificJavaType(Integer.class, Types.INTEGER, object);
+        return object instanceof Integer
+            ? object
+            : convertSqlTypeToSpecificJavaType(Integer.class, Types.INTEGER, object);
       case Types.BIGINT:
-        return convertSqlTypeToSpecificJavaType(Long.class, Types.BIGINT, object);
+        return object instanceof Long
+            ? object
+            : convertSqlTypeToSpecificJavaType(Long.class, Types.BIGINT, object);
       case Types.FLOAT:
         return convertSqlTypeToSpecificJavaType(Float.class, Types.FLOAT, object);
       case Types.DOUBLE:
         return convertSqlTypeToSpecificJavaType(Double.class, Types.DOUBLE, object);
       case Types.DECIMAL:
-        return convertSqlTypeToSpecificJavaType(BigDecimal.class, Types.DECIMAL, object);
+        return object instanceof BigDecimal
+            ? object
+            : convertSqlTypeToSpecificJavaType(BigDecimal.class, Types.DECIMAL, object);
       case Types.BOOLEAN:
         return convertSqlTypeToSpecificJavaType(Boolean.class, Types.BOOLEAN, object);
       case Types.DATE:
-        return convertSqlTypeToSpecificJavaType(Date.class, Types.DATE, object);
+        // Date is java.util.Date here; only a java.sql.Date is returned unchanged by toDate
+        return object instanceof java.sql.Date
+            ? object
+            : convertSqlTypeToSpecificJavaType(Date.class, Types.DATE, object);
       case Types.TIME:
         return convertSqlTypeToSpecificJavaType(
             TimeConverter.DEFAULT_OBJECT_CLASS, Types.TIME, object);
@@ -456,7 +467,9 @@ public class ConverterHelper {
       case Types.VARCHAR:
       case Types.CHAR:
       default:
-        return convertSqlTypeToSpecificJavaType(String.class, Types.VARCHAR, object);
+        return object instanceof String
+            ? object
+            : convertSqlTypeToSpecificJavaType(String.class, Types.VARCHAR, object);
     }
   }
 

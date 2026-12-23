@@ -17,7 +17,10 @@ import com.databricks.jdbc.model.core.ColumnInfoTypeName;
 import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -1160,5 +1163,168 @@ public class ArrowToJavaObjectConverterTest {
     assertEquals(4326, geography.getSRID());
 
     varCharVector.close();
+  }
+
+  @Test
+  public void varcharFastPathMatchesTextToString() throws SQLException {
+    byte[][] cells = {
+      "plain ascii".getBytes(StandardCharsets.UTF_8),
+      "caf\u00e9".getBytes(StandardCharsets.UTF_8), // 2-byte sequence
+      "\u20ac".getBytes(StandardCharsets.UTF_8), // 3-byte sequence
+      "\uD83D\uDE00".getBytes(StandardCharsets.UTF_8), // 4-byte sequence
+      new byte[0],
+      {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, 'x'}, // leading BOM
+      {(byte) 0x80}, // lone continuation byte
+      {'a', (byte) 0xC3}, // truncated 2-byte sequence
+      {(byte) 0xED, (byte) 0xA0, (byte) 0x80}, // encoded surrogate
+      {(byte) 0xC0, (byte) 0x80}, // overlong NUL
+      {(byte) 0xF0, (byte) 0x9F, (byte) 0x98}, // truncated 4-byte sequence
+      null
+    };
+    try (VarCharVector vector = new VarCharVector("strings", bufferAllocator)) {
+      vector.allocateNew(cells.length);
+      for (int i = 0; i < cells.length; i++) {
+        if (cells[i] == null) {
+          vector.setNull(i);
+        } else {
+          vector.setSafe(i, cells[i]);
+        }
+      }
+      vector.setValueCount(cells.length);
+      for (int i = 0; i < cells.length; i++) {
+        String expected = cells[i] == null ? null : new Text(cells[i]).toString();
+        assertEquals(
+            expected,
+            convert(vector, i, ColumnInfoTypeName.STRING, "STRING", new ColumnInfo()),
+            "cell " + i);
+        // A collated string column arrives with a null required type
+        assertEquals(
+            expected,
+            convert(vector, i, null, "STRING COLLATE UTF8_LCASE", new ColumnInfo()),
+            "cell " + i);
+      }
+    }
+  }
+
+  @Test
+  public void varcharFastPathNotTakenForVariantGeoAndChar() throws SQLException {
+    try (VarCharVector vector = new VarCharVector("values", bufferAllocator)) {
+      vector.allocateNew(4);
+      vector.setSafe(0, "{\"k\":[1,2]}".getBytes(StandardCharsets.UTF_8));
+      vector.setSafe(1, "SRID=4326;POINT(1 2)".getBytes(StandardCharsets.UTF_8));
+      vector.setSafe(2, "AB".getBytes(StandardCharsets.UTF_8));
+      vector.setSafe(3, "[1,2]".getBytes(StandardCharsets.UTF_8));
+      vector.setValueCount(4);
+      ColumnInfo geometryColumn =
+          new ColumnInfo().setTypeName(ColumnInfoTypeName.GEOMETRY).setTypeText("GEOMETRY(4326)");
+
+      assertEquals("{\"k\":[1,2]}", convert(vector, 0, null, VARIANT, new ColumnInfo()));
+      // Geospatial read as a string keeps the server text; read natively it is a geometry
+      assertEquals(
+          "SRID=4326;POINT(1 2)",
+          convert(vector, 1, ColumnInfoTypeName.STRING, "STRING", geometryColumn));
+      DatabricksGeometry geometry =
+          assertInstanceOf(
+              DatabricksGeometry.class,
+              convert(vector, 1, ColumnInfoTypeName.GEOMETRY, "GEOMETRY(4326)", geometryColumn));
+      assertEquals(4326, geometry.getSRID());
+      assertEquals('A', convert(vector, 2, ColumnInfoTypeName.CHAR, "CHAR", new ColumnInfo()));
+      // The fast path uses the type resolved from the metadata, not the caller's STRING
+      assertInstanceOf(
+          DatabricksArray.class,
+          convert(vector, 3, ColumnInfoTypeName.STRING, "ARRAY<INT>", new ColumnInfo()));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"18,2", "38,0", "38,10", "10,10"})
+  public void decimalLongPathMatchesArrowDecoder(int precision, int scale) throws SQLException {
+    List<BigInteger> unscaledValues = new ArrayList<>();
+    for (String value :
+        new String[] {
+          "0", "1", "-1", "0.01", "-0.01", "999999999999999.99", "-999999999999999.99"
+        }) {
+      try {
+        unscaledValues.add(
+            new BigDecimal(value).setScale(scale, RoundingMode.UNNECESSARY).unscaledValue());
+      } catch (ArithmeticException notRepresentableAtThisScale) {
+        // skipped
+      }
+    }
+    BigInteger twoTo63 = BigInteger.ONE.shiftLeft(63);
+    BigInteger maxForPrecision = BigInteger.TEN.pow(precision).subtract(BigInteger.ONE);
+    unscaledValues.addAll(
+        List.of(
+            BigInteger.valueOf(Long.MAX_VALUE),
+            BigInteger.valueOf(Long.MIN_VALUE),
+            twoTo63, // the first values that do not fit in a long
+            twoTo63.negate().subtract(BigInteger.ONE),
+            maxForPrecision,
+            maxForPrecision.negate()));
+    unscaledValues.removeIf(value -> value.abs().toString().length() > precision);
+    try (DecimalVector vector = new DecimalVector("decimals", bufferAllocator, precision, scale)) {
+      int nullIndex = unscaledValues.size();
+      vector.allocateNew(nullIndex + 1);
+      for (int i = 0; i < nullIndex; i++) {
+        vector.setSafe(i, new BigDecimal(unscaledValues.get(i), scale));
+      }
+      vector.setNull(nullIndex);
+      vector.setValueCount(nullIndex + 1);
+      ColumnInfo columnInfo =
+          new ColumnInfo()
+              .setTypeName(ColumnInfoTypeName.DECIMAL)
+              .setTypePrecision((long) precision)
+              .setTypeScale((long) scale);
+      String metadata = "DECIMAL(" + precision + "," + scale + ")";
+
+      assertNull(convert(vector, nullIndex, ColumnInfoTypeName.DECIMAL, metadata, columnInfo));
+      for (int i = 0; i < nullIndex; i++) {
+        BigDecimal expected = vector.getObject(i);
+        BigDecimal actual =
+            assertInstanceOf(
+                BigDecimal.class,
+                convert(vector, i, ColumnInfoTypeName.DECIMAL, metadata, columnInfo));
+        assertEquals(expected, actual);
+        assertEquals(expected.scale(), actual.scale());
+        assertEquals(expected.unscaledValue(), actual.unscaledValue());
+        assertEquals(expected.hashCode(), actual.hashCode());
+        assertEquals(expected.toString(), actual.toString());
+      }
+    }
+  }
+
+  @Test
+  public void convertToDecimalBigDecimalPassThroughPreservesScaleSemantics()
+      throws DatabricksValidationException {
+    BigDecimal value = new BigDecimal("1.2345");
+    assertSame(value, ArrowToJavaObjectConverter.convertToDecimal(value, new ColumnInfo()));
+    assertSame(
+        value,
+        ArrowToJavaObjectConverter.convertToDecimal(value, new ColumnInfo().setTypeScale(4L)));
+    assertEquals(
+        new BigDecimal("1.24"),
+        ArrowToJavaObjectConverter.convertToDecimal(
+            new BigDecimal("1.235"), new ColumnInfo().setTypeScale(2L)));
+    assertEquals(
+        new BigDecimal("-1.24"),
+        ArrowToJavaObjectConverter.convertToDecimal(
+            new BigDecimal("-1.235"), new ColumnInfo().setTypeScale(2L)));
+    for (String text : new String[] {"1.2345", "1.235", "-1.235", "1E-10", "-0.005", "0"}) {
+      BigDecimal input = new BigDecimal(text);
+      for (Long typeScale : Arrays.asList(null, 0L, 2L, 6L, 12L)) {
+        // The previous conversion went through the decimal string
+        BigDecimal legacy = new BigDecimal(input.toString());
+        if (typeScale != null) {
+          legacy = legacy.setScale(typeScale.intValue(), RoundingMode.HALF_UP);
+        }
+        BigDecimal actual =
+            ArrowToJavaObjectConverter.convertToDecimal(
+                input, new ColumnInfo().setTypeScale(typeScale));
+        assertEquals(legacy, actual, text + " scale " + typeScale);
+        assertEquals(legacy.toString(), actual.toString(), text + " scale " + typeScale);
+      }
+    }
+    assertThrows(
+        NullPointerException.class, () -> ArrowToJavaObjectConverter.convertToDecimal(value, null));
   }
 }

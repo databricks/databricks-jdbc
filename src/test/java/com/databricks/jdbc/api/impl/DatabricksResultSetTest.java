@@ -30,6 +30,7 @@ import com.databricks.jdbc.common.util.JsonUtil;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
+import com.databricks.jdbc.exception.DatabricksValidationException;
 import com.databricks.jdbc.model.client.thrift.generated.*;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
@@ -1078,6 +1079,63 @@ public class DatabricksResultSetTest {
     when(mockedExecutionResult.getObject(2)).thenReturn("testObject");
     when(mockedResultSetMetadata.getColumnNameIndex("columnLabel")).thenReturn(3);
     assertEquals("testObject", resultSet.getObject("columnLabel"));
+  }
+
+  @Test
+  void getObjectTypeNameDispatchUnchanged() throws SQLException {
+    DatabricksGeometry geometry = new DatabricksGeometry("POINT(1 2)", 4326);
+    DatabricksGeography geography = new DatabricksGeography("POINT(1 2)", 4326);
+    DatabricksArray array = new DatabricksArray(List.of(1, 2), "ARRAY<INT>");
+    DatabricksMap<String, Integer> map = new DatabricksMap<>(Map.of("k", 1), "MAP<STRING,INT>");
+    DatabricksStruct struct = new DatabricksStruct(Map.of("a", 1), "STRUCT<a:INT>");
+    Timestamp timestamp = Timestamp.valueOf("2024-01-01 01:02:03");
+    Object[][] columns = {
+      // type name, SQL type, value, expected with complex support enabled, and disabled
+      {"GEOMETRY(4326)", Types.OTHER, geometry, geometry, geometry},
+      {"GEOGRAPHY", Types.OTHER, geography, geography, geography},
+      {"ARRAY<INT>", Types.ARRAY, array, array, array.toString()},
+      {"MAP<STRING,INT>", Types.JAVA_OBJECT, map, map, map.toString()},
+      {"STRUCT<a:INT>", Types.STRUCT, struct, struct, struct.toString()},
+      {VARIANT, Types.OTHER, "{\"k\":1}", "{\"k\":1}", "{\"k\":1}"},
+      {"TIMESTAMP_NTZ", Types.TIMESTAMP, timestamp, timestamp, timestamp},
+      {"BIGINT", Types.BIGINT, 7, 7L, 7L},
+      {"INT", Types.INTEGER, 7L, 7, 7},
+      {"STRING", Types.VARCHAR, 42, "42", "42"},
+      {"array<int>", Types.OTHER, array, array.toString(), array.toString()}
+    };
+    for (int i = 0; i < columns.length; i++) {
+      when(mockedExecutionResult.getObject(i)).thenReturn(columns[i][2]);
+      when(mockedResultSetMetadata.getColumnTypeName(i + 1)).thenReturn((String) columns[i][0]);
+      when(mockedResultSetMetadata.getColumnType(i + 1)).thenReturn((int) columns[i][1]);
+    }
+    for (boolean complexSupport : new boolean[] {true, false}) {
+      DatabricksResultSet resultSet =
+          new DatabricksResultSet(
+              new StatementStatus().setState(StatementState.SUCCEEDED),
+              STATEMENT_ID,
+              StatementType.METADATA,
+              null,
+              mockedExecutionResult,
+              mockedResultSetMetadata,
+              complexSupport);
+      for (int i = 0; i < columns.length; i++) {
+        String message = columns[i][0] + " complexSupport=" + complexSupport;
+        Object expected = columns[i][complexSupport ? 3 : 4];
+        Object actual = resultSet.getObject(i + 1);
+        assertEquals(expected, actual, message);
+        assertEquals(expected.getClass(), actual.getClass(), message);
+        if (expected == columns[i][2]) {
+          assertSame(expected, actual, message);
+        }
+      }
+    }
+
+    // VARIANT values must be strings
+    when(mockedExecutionResult.getObject(5)).thenReturn(100);
+    DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
+    DatabricksValidationException exception =
+        assertThrows(DatabricksValidationException.class, () -> resultSet.getObject(6));
+    assertEquals("VARIANT type only supports String objects, got: Integer", exception.getMessage());
   }
 
   @Test

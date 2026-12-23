@@ -828,4 +828,38 @@ public class DatabricksTypeUtil {
   public static boolean isGeospatialType(String typeName) {
     return typeName.startsWith(GEOMETRY) || typeName.startsWith(GEOGRAPHY);
   }
+
+  /**
+   * Returns the type keyword that the given type name starts with: ARRAY, MAP, STRUCT, VARIANT,
+   * TIMESTAMP (which also covers TIMESTAMP_NTZ), GEOMETRY or GEOGRAPHY. The match is
+   * case-sensitive, as {@link String#startsWith} is. The first character selects the only keywords
+   * that can match, so at most two prefix comparisons are made.
+   *
+   * @param typeName the type name or Arrow type text, not null
+   * @return the matching keyword, or null if the type name starts with none of them
+   */
+  public static ColumnInfoTypeName typeKeywordPrefix(String typeName) {
+    if (typeName.isEmpty()) {
+      return null;
+    }
+    switch (typeName.charAt(0)) {
+      case 'A':
+        return typeName.startsWith(ARRAY) ? ColumnInfoTypeName.ARRAY : null;
+      case 'G':
+        if (typeName.startsWith(GEOMETRY)) {
+          return ColumnInfoTypeName.GEOMETRY;
+        }
+        return typeName.startsWith(GEOGRAPHY) ? ColumnInfoTypeName.GEOGRAPHY : null;
+      case 'M':
+        return typeName.startsWith(MAP) ? ColumnInfoTypeName.MAP : null;
+      case 'S':
+        return typeName.startsWith(STRUCT) ? ColumnInfoTypeName.STRUCT : null;
+      case 'T':
+        return typeName.startsWith(TIMESTAMP) ? ColumnInfoTypeName.TIMESTAMP : null;
+      case 'V':
+        return typeName.startsWith(VARIANT) ? ColumnInfoTypeName.VARIANT : null;
+      default:
+        return null;
+    }
+  }
 }
