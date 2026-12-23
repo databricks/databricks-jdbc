@@ -927,16 +927,6 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     return thriftNativeMetadataResult;
   }
 
-  /**
-   * Checks if the given type name represents a geospatial type (GEOMETRY or GEOGRAPHY).
-   *
-   * @param typeName The type name to check
-   * @return true if the type name starts with GEOMETRY or GEOGRAPHY, false otherwise
-   */
-  private static boolean isGeospatialType(String typeName) {
-    return typeName.startsWith(GEOMETRY) || typeName.startsWith(GEOGRAPHY);
-  }
-
   @Override
   public Object getObject(int columnIndex) throws SQLException {
     checkIfClosed();
@@ -953,12 +943,15 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
         return getJavaTimeObject(columnIndex, javaTimeType);
       }
     }
+    ColumnInfoTypeName typeKeyword = typeKeywordPrefix(columnTypeName);
     // Geospatial types: handle independently of complex datatype flag
-    if (isGeospatialType(columnTypeName)) {
+    if (typeKeyword == ColumnInfoTypeName.GEOMETRY || typeKeyword == ColumnInfoTypeName.GEOGRAPHY) {
       return handleGeospatialType(obj, columnTypeName);
     }
     // separate handling for complex data types
-    if (isComplexType(columnTypeName)) {
+    if (typeKeyword == ColumnInfoTypeName.ARRAY
+        || typeKeyword == ColumnInfoTypeName.MAP
+        || typeKeyword == ColumnInfoTypeName.STRUCT) {
       return handleComplexDataTypes(obj, columnTypeName);
     }
     // VARIANT types should only accept String objects

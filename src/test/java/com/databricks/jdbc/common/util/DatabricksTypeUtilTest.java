@@ -618,4 +618,79 @@ class DatabricksTypeUtilTest {
     Field field = new Field("clock", FieldType.nullable(new ArrowType.Time(unit, bitWidth)), null);
     assertEquals(expected, DatabricksTypeUtil.getArrowTypeText(field));
   }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "ARRAY<INT>",
+        "ARRAY",
+        "MAP<STRING,INT>",
+        "STRUCT<a:INT,b:STRING>",
+        "GEOMETRY",
+        "GEOMETRY(4326)",
+        "GEOGRAPHY(ANY)",
+        "GEO",
+        "VARIANT",
+        "TIMESTAMP",
+        "TIMESTAMP_NTZ",
+        "TIME(6)",
+        "STRING",
+        "STRING COLLATE UTF8_LCASE",
+        "SMALLINT",
+        "TINYINT",
+        "INT",
+        "BIGINT",
+        "DECIMAL(18,2)",
+        "DATE",
+        "BOOLEAN",
+        "array<int>",
+        "variant",
+        "A",
+        "G",
+        "S",
+        "",
+        " ARRAY<INT>"
+      })
+  void typeKeywordPrefixMatchesLegacyChain(String typeName) {
+    // The prefix chain that the converter and the result set used before typeKeywordPrefix.
+    ColumnInfoTypeName legacy = null;
+    if (typeName.startsWith(DatabricksTypeUtil.ARRAY)) {
+      legacy = ColumnInfoTypeName.ARRAY;
+    }
+    if (typeName.startsWith(DatabricksTypeUtil.STRUCT)) {
+      legacy = ColumnInfoTypeName.STRUCT;
+    }
+    if (typeName.startsWith(DatabricksTypeUtil.MAP)) {
+      legacy = ColumnInfoTypeName.MAP;
+    }
+    if (typeName.startsWith(DatabricksTypeUtil.VARIANT)) {
+      legacy = ColumnInfoTypeName.VARIANT;
+    }
+    if (typeName.startsWith(DatabricksTypeUtil.TIMESTAMP)) {
+      legacy = ColumnInfoTypeName.TIMESTAMP;
+    }
+    if (typeName.startsWith(DatabricksTypeUtil.GEOMETRY)) {
+      legacy = ColumnInfoTypeName.GEOMETRY;
+    }
+    if (typeName.startsWith(DatabricksTypeUtil.GEOGRAPHY)) {
+      legacy = ColumnInfoTypeName.GEOGRAPHY;
+    }
+    ColumnInfoTypeName keyword = DatabricksTypeUtil.typeKeywordPrefix(typeName);
+    assertEquals(legacy, keyword, typeName);
+    assertEquals(
+        DatabricksTypeUtil.isComplexType(typeName),
+        keyword == ColumnInfoTypeName.ARRAY
+            || keyword == ColumnInfoTypeName.MAP
+            || keyword == ColumnInfoTypeName.STRUCT,
+        typeName);
+    assertEquals(
+        DatabricksTypeUtil.isGeospatialType(typeName),
+        keyword == ColumnInfoTypeName.GEOMETRY || keyword == ColumnInfoTypeName.GEOGRAPHY,
+        typeName);
+  }
+
+  @Test
+  void typeKeywordPrefixRejectsNullLikeStartsWith() {
+    assertThrows(NullPointerException.class, () -> DatabricksTypeUtil.typeKeywordPrefix(null));
+  }
 }

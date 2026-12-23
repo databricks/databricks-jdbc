@@ -60,6 +60,71 @@ class ConverterHelperTest {
   }
 
   @Test
+  void convertSqlTypeToJavaTypePassThroughIsEquivalent() throws DatabricksSQLException {
+    // {sql type, class and sql type of the specific conversion it maps to, value}
+    Object[][] identityPairs = {
+      {Types.BIGINT, Long.class, Types.BIGINT, Long.MIN_VALUE},
+      {Types.BIGINT, Long.class, Types.BIGINT, 7L},
+      {Types.INTEGER, Integer.class, Types.INTEGER, Integer.MAX_VALUE},
+      {Types.DECIMAL, BigDecimal.class, Types.DECIMAL, new BigDecimal("-12.340")},
+      {Types.DATE, java.util.Date.class, Types.DATE, Date.valueOf("2024-02-29")},
+      {Types.VARCHAR, String.class, Types.VARCHAR, "text"},
+      {Types.CHAR, String.class, Types.VARCHAR, "c"},
+      {Types.OTHER, String.class, Types.VARCHAR, "{\"k\":1}"}
+    };
+    for (Object[] pair : identityPairs) {
+      Object value = pair[3];
+      Object expected =
+          ConverterHelper.convertSqlTypeToSpecificJavaType(
+              (Class<?>) pair[1], (int) pair[2], value);
+      Object actual = ConverterHelper.convertSqlTypeToJavaType((int) pair[0], value);
+      assertSame(value, actual);
+      assertEquals(expected, actual);
+      assertEquals(expected.getClass(), actual.getClass());
+    }
+
+    Object[][] convertedPairs = {
+      {Types.BIGINT, Long.class, Types.BIGINT, 7},
+      {Types.BIGINT, Long.class, Types.BIGINT, "8"},
+      {Types.INTEGER, Integer.class, Types.INTEGER, 7L},
+      {Types.INTEGER, Integer.class, Types.INTEGER, "8"},
+      {Types.DECIMAL, BigDecimal.class, Types.DECIMAL, "1.50"},
+      {Types.DECIMAL, BigDecimal.class, Types.DECIMAL, 2.5d},
+      {Types.DATE, java.util.Date.class, Types.DATE, "2024-02-29"},
+      {Types.VARCHAR, String.class, Types.VARCHAR, 42},
+      {Types.OTHER, String.class, Types.VARCHAR, 'c'}
+    };
+    for (Object[] pair : convertedPairs) {
+      Object value = pair[3];
+      Object expected =
+          ConverterHelper.convertSqlTypeToSpecificJavaType(
+              (Class<?>) pair[1], (int) pair[2], value);
+      Object actual = ConverterHelper.convertSqlTypeToJavaType((int) pair[0], value);
+      assertEquals(expected, actual);
+      assertEquals(expected.getClass(), actual.getClass());
+    }
+
+    // A java.util.Date that is not a java.sql.Date is still rejected by the DATE converter
+    java.util.Date utilDate = new java.util.Date(0);
+    DatabricksSQLException expected =
+        assertThrows(
+            DatabricksSQLException.class,
+            () ->
+                ConverterHelper.convertSqlTypeToSpecificJavaType(
+                    java.util.Date.class, Types.DATE, utilDate));
+    DatabricksSQLException actual =
+        assertThrows(
+            DatabricksSQLException.class,
+            () -> ConverterHelper.convertSqlTypeToJavaType(Types.DATE, utilDate));
+    assertEquals(expected.getMessage(), actual.getMessage());
+
+    for (int sqlType :
+        new int[] {Types.BIGINT, Types.INTEGER, Types.DECIMAL, Types.DATE, Types.VARCHAR}) {
+      assertNull(ConverterHelper.convertSqlTypeToJavaType(sqlType, null));
+    }
+  }
+
+  @Test
   void testConvertToString() throws DatabricksSQLException {
     assertEquals(
         "Test String",
