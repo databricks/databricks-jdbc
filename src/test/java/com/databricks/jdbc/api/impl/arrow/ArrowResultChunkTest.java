@@ -367,6 +367,34 @@ public class ArrowResultChunkTest {
   }
 
   @Test
+  void incrementalChunkHasNoNextRowAfterItsRowCountBeforeTheEndOfTheStream() throws Exception {
+    ArrowStream stream = intStream(3, 2, 4);
+    CountDownLatch gate = new CountDownLatch(1);
+    ArrowResultChunk chunk = incrementalChunk(stream.rows);
+    // Every record batch is served; the end of the stream is held back.
+    Future<Void> download =
+        startDownload(
+            chunk, new StoppingInputStream(stream.bytes, stream.batchEnds[2], gate, false));
+
+    chunk.getChunkReadyFuture().get(10, TimeUnit.SECONDS);
+    ArrowResultChunkIterator iterator = chunk.getChunkIterator();
+    assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8), readRows(iterator, 9));
+    // The chunk row count is read, so the last row is reported as last (hasNext(), isLast())
+    // while the chunk may still publish batches, and nextRow() agrees without waiting.
+    assertFalse(iterator.hasNextRow());
+    assertFalse(iterator.nextRow());
+    assertEquals(8, intAt(iterator));
+    assertFalse(download.isDone());
+    assertNotEquals(ChunkStatus.PROCESSING_SUCCEEDED, chunk.getStatus());
+
+    gate.countDown();
+    download.get(10, TimeUnit.SECONDS);
+    assertEquals(ChunkStatus.PROCESSING_SUCCEEDED, chunk.getStatus());
+    assertTrue(chunk.releaseChunk());
+    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+  }
+
+  @Test
   void incrementalChunkReportsADownloadFailureAfterTheFirstBatchOnTheNextRowRead()
       throws Exception {
     ArrowStream stream = intStream(3, 2, 4);
