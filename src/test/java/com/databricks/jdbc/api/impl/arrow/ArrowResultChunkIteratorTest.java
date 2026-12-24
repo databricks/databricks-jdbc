@@ -9,11 +9,14 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import com.databricks.jdbc.api.impl.converters.ArrowToJavaObjectConverter;
+import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.sdk.service.sql.BaseChunkInfo;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -357,6 +360,57 @@ class ArrowResultChunkIteratorTest {
   }
 
   @Test
+  void closesEachRecordBatchOfAnIncrementalChunkOnceTheCursorIsPastIt() throws Exception {
+    ColumnInfo info = column(ColumnInfoTypeName.STRING, "STRING");
+    VarCharVector first = varChars("a0", "a1");
+    VarCharVector empty = varChars();
+    VarCharVector last = varChars("b0");
+    ArrowResultChunkIterator iterator =
+        incrementalChunkOf(3, 0, List.of(first), List.of(empty), List.of(last)).getChunkIterator();
+    List<Object> values = new ArrayList<>();
+    for (int row = 0; row < 2; row++) {
+      assertTrue(iterator.nextRow());
+      values.add(iterator.getColumnReader(0, info).read(iterator.getRowInRecordBatch()));
+    }
+    long allocatedInFirstBatch = allocator.getAllocatedMemory();
+
+    assertTrue(iterator.nextRow());
+    values.add(iterator.getColumnReader(0, info).read(iterator.getRowInRecordBatch()));
+    assertEquals(List.of("a0", "a1", "b0"), values);
+    assertTrue(allocator.getAllocatedMemory() < allocatedInFirstBatch);
+    assertEquals(0, first.getValueCapacity());
+    assertNotEquals(0, last.getValueCapacity());
+  }
+
+  @Test
+  void waitingForAnUnpublishedRecordBatchHonorsTheReadyTimeoutAndInterrupts() throws Exception {
+    ColumnInfo info = column(ColumnInfoTypeName.STRING, "STRING");
+    // One batch of a two-row chunk is published; the rest of the stream is still being read.
+    ArrowResultChunkIterator iterator =
+        incrementalChunkOf(2, 1, List.of(varChars("a0"))).getChunkIterator();
+    assertTrue(iterator.nextRow());
+    assertTrue(iterator.hasNextRow());
+
+    DatabricksSQLException timeout = assertThrows(DatabricksSQLException.class, iterator::nextRow);
+    assertEquals("Timeout waiting for chunk 0 (timeout: 1s)", timeout.getMessage());
+    assertEquals(DatabricksDriverErrorCode.CHUNK_READY_ERROR.name(), timeout.getSQLState());
+    // A failed wait keeps the cursor on the last row read.
+    assertEquals(
+        "a0", iterator.getColumnObjectAtCurrentRow(0, ColumnInfoTypeName.STRING, "STRING", info));
+
+    Thread.currentThread().interrupt();
+    try {
+      DatabricksSQLException interrupted =
+          assertThrows(DatabricksSQLException.class, iterator::nextRow);
+      assertEquals(
+          DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR.name(), interrupted.getSQLState());
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
   void columnsWithoutAnExactReaderUseTheConverter() throws Exception {
     VarCharVector strings = varChars("12:34:56");
     // TIME columns are reported as STRING columns with TIME Arrow metadata.
@@ -436,6 +490,26 @@ class ArrowResultChunkIteratorTest {
             .build();
     chunk.recordBatchList = batches;
     chunk.arrowMetadata = arrowMetadata;
+    return chunk;
+  }
+
+  /**
+   * A STRING chunk of {@code numRows} rows whose stream is still being read, with the given batches
+   * published so far.
+   */
+  @SafeVarargs
+  private static ArrowResultChunk incrementalChunkOf(
+      long numRows, int readyTimeoutSeconds, List<ValueVector>... publishedBatches)
+      throws Exception {
+    ArrowResultChunk chunk =
+        ArrowResultChunk.builder()
+            .withStatementId(TEST_STATEMENT_ID)
+            .withChunkMetadata(0L, numRows, 0L)
+            .withChunkReadyTimeoutSeconds(readyTimeoutSeconds)
+            .withIncrementalBatches()
+            .build();
+    chunk.recordBatchList = new ArrayList<>(Arrays.asList(publishedBatches));
+    chunk.arrowMetadata = List.of("STRING");
     return chunk;
   }
 

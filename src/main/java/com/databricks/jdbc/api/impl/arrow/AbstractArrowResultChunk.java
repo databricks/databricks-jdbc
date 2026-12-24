@@ -9,11 +9,14 @@ import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.core.ExternalLink;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -47,12 +50,40 @@ public abstract class AbstractArrowResultChunk {
   /**
    * Future to track when the chunk becomes ready for consumption. This includes both the download
    * and processing phases. The state of the Future is updated by the {@link ChunkDownloadTask} and
-   * indicates when the chunk's data is fully processed and available for use.
+   * indicates when the chunk's data is fully processed and available for use. For a chunk with
+   * {@link #incrementalBatches}, it completes once the first record batch is readable.
    */
   protected final CompletableFuture<Void> chunkReadyFuture;
 
   protected final ArrowResultChunkStateMachine stateMachine;
-  protected List<List<ValueVector>> recordBatchList;
+
+  /**
+   * Record batches of the chunk. A chunk parsed in one step installs all of them at once and is
+   * readable once {@link ChunkStatus#PROCESSING_SUCCEEDED}. A chunk with {@link
+   * #incrementalBatches} publishes each batch as it is parsed; its list is then guarded by {@link
+   * #recordBatchLock}.
+   */
+  protected List<List<ValueVector>> recordBatchList = new ArrayList<>();
+
+  /**
+   * Set when the chunk is downloaded by {@link StreamingChunkDownloadTask}: batches become readable
+   * as they are parsed and {@link #chunkReadyFuture} completes with the first one.
+   */
+  boolean incrementalBatches;
+
+  private final Object recordBatchLock = new Object();
+
+  /** Publication state of {@link #recordBatchList}, guarded by {@link #recordBatchLock}. */
+  private enum BatchListState {
+    OPEN,
+    COMPLETE,
+    FAILED,
+    RELEASED
+  }
+
+  private BatchListState batchListState = BatchListState.OPEN;
+  private Throwable batchListFailure;
+
   protected ExternalLink chunkLink;
   protected Instant expiryTime;
   protected String errorMessage;
@@ -139,16 +170,24 @@ public abstract class AbstractArrowResultChunk {
    * @return true if chunk was released, false if it was already released
    */
   public boolean releaseChunk() {
-    if (getStatus() == ChunkStatus.CHUNK_RELEASED) {
-      return false;
-    }
+    synchronized (recordBatchLock) {
+      if (getStatus() == ChunkStatus.CHUNK_RELEASED) {
+        return false;
+      }
 
-    if (getStatus() == ChunkStatus.PROCESSING_SUCCEEDED) {
-      logAllocatorStats("BeforeRelease");
-      purgeArrowData(this.recordBatchList);
-      rootAllocator.close();
+      if (getStatus() == ChunkStatus.PROCESSING_SUCCEEDED) {
+        logAllocatorStats("BeforeRelease");
+        purgeArrowData(this.recordBatchList);
+        rootAllocator.close();
+      } else if (incrementalBatches) {
+        // Still being parsed: free the published batches now. The download closes the allocator
+        // once it sees the release (see publishArrowData).
+        purgeArrowData(this.recordBatchList);
+      }
+      batchListState = BatchListState.RELEASED;
+      recordBatchLock.notifyAll();
+      setStatus(ChunkStatus.CHUNK_RELEASED);
     }
-    setStatus(ChunkStatus.CHUNK_RELEASED);
 
     return true;
   }
@@ -223,14 +262,95 @@ public abstract class AbstractArrowResultChunk {
   }
 
   /**
-   * Returns the value vector for a specific record batch and column.
+   * Returns record batch {@code batchIndex}. While an incremental chunk is still being parsed,
+   * waits for the batch as {@link StreamingChunkProvider#getChunk} waits for the chunk: for at most
+   * the chunk ready timeout, failing if the download fails or the chunk is released first.
    *
-   * @param recordBatchIndex index of the record batch
-   * @param columnIndex index of the column
-   * @return ValueVector for the specified position
+   * @return the batch, or null if an incremental chunk ends without it
+   * @throws IndexOutOfBoundsException if a chunk parsed in one step has no such batch
    */
-  protected ValueVector getColumnVector(int recordBatchIndex, int columnIndex) {
-    return recordBatchList.get(recordBatchIndex).get(columnIndex);
+  List<ValueVector> awaitRecordBatch(int batchIndex) throws DatabricksSQLException {
+    if (!incrementalBatches) {
+      return recordBatchList.get(batchIndex);
+    }
+    synchronized (recordBatchLock) {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(chunkReadyTimeoutSeconds);
+      while (batchIndex >= recordBatchList.size() && batchListState == BatchListState.OPEN) {
+        try {
+          if (chunkReadyTimeoutSeconds <= 0) {
+            recordBatchLock.wait();
+          } else {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+              throw new DatabricksSQLException(
+                  "Timeout waiting for chunk "
+                      + chunkIndex
+                      + " (timeout: "
+                      + chunkReadyTimeoutSeconds
+                      + "s)",
+                  DatabricksDriverErrorCode.CHUNK_READY_ERROR);
+            }
+            TimeUnit.NANOSECONDS.timedWait(recordBatchLock, remaining);
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new DatabricksSQLException(
+              "Interrupted waiting for chunk " + chunkIndex,
+              e,
+              DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+        }
+      }
+      if (batchIndex < recordBatchList.size()) {
+        return recordBatchList.get(batchIndex);
+      }
+      if (batchListState == BatchListState.COMPLETE) {
+        return null;
+      }
+      // failed, or released (e.g. closed by another thread) while waiting
+      throw new DatabricksSQLException(
+          "Failed to prepare chunk " + chunkIndex,
+          batchListFailure,
+          DatabricksDriverErrorCode.CHUNK_READY_ERROR);
+    }
+  }
+
+  /**
+   * Returns whether the chunk has a record batch after {@code batchIndex} or, while it is still
+   * being parsed, may publish one. Never blocks.
+   */
+  boolean hasRecordBatchAfter(int batchIndex) {
+    if (!incrementalBatches) {
+      return batchIndex < getRecordBatchCountInChunk() - 1;
+    }
+    synchronized (recordBatchLock) {
+      return batchListState != BatchListState.COMPLETE || batchIndex < recordBatchList.size() - 1;
+    }
+  }
+
+  /** Closes record batch {@code batchIndex} of an incremental chunk once the cursor is past it. */
+  void closeRecordBatch(int batchIndex) {
+    if (!incrementalBatches) {
+      return;
+    }
+    synchronized (recordBatchLock) {
+      if (batchIndex < recordBatchList.size()) {
+        recordBatchList.set(batchIndex, Collections.emptyList()).forEach(ValueVector::close);
+      }
+    }
+  }
+
+  /**
+   * Makes the cursor of an incremental chunk report {@code failure} once it reaches the batches
+   * that were not published, when the download fails after {@link #chunkReadyFuture} completed.
+   */
+  void failRecordBatches(Throwable failure) {
+    synchronized (recordBatchLock) {
+      if (batchListState == BatchListState.OPEN) {
+        batchListState = BatchListState.FAILED;
+        batchListFailure = failure;
+        recordBatchLock.notifyAll();
+      }
+    }
   }
 
   /**
@@ -324,14 +444,82 @@ public abstract class AbstractArrowResultChunk {
    * Installs parsed record batches and marks the chunk {@link ChunkStatus#PROCESSING_SUCCEEDED}.
    */
   void setArrowData(ArrowData arrowData) {
-    recordBatchList = arrowData.getValueVectors();
-    arrowMetadata = arrowData.getMetadata();
-    LOGGER.debug(
-        "Data parsed for chunk index {} and statement {}. Row count: {}",
-        chunkIndex,
-        StatementId.loggableStatementId(statementId),
-        arrowData.getRowCount());
-    setStatus(ChunkStatus.PROCESSING_SUCCEEDED);
+    synchronized (recordBatchLock) {
+      if (batchListState == BatchListState.RELEASED) {
+        purgeArrowData(arrowData.getValueVectors()); // released while it was being parsed
+        return;
+      }
+      recordBatchList = arrowData.getValueVectors();
+      arrowMetadata = arrowData.getMetadata();
+      batchListState = BatchListState.COMPLETE;
+      LOGGER.debug(
+          "Data parsed for chunk index {} and statement {}. Row count: {}",
+          chunkIndex,
+          StatementId.loggableStatementId(statementId),
+          arrowData.getRowCount());
+      setStatus(ChunkStatus.PROCESSING_SUCCEEDED);
+    }
+  }
+
+  /**
+   * Parses an Arrow IPC stream into an incremental chunk, publishing each record batch as soon as
+   * it is read and completing {@link #chunkReadyFuture} with the first one. Batches published by an
+   * earlier attempt are read again and dropped. At the end of the stream the chunk becomes {@link
+   * ChunkStatus#PROCESSING_SUCCEEDED}.
+   *
+   * @throws InterruptedIOException if the chunk is released before the end of the stream
+   */
+  void publishArrowData(InputStream inputStream) throws IOException {
+    int publishedBatches;
+    synchronized (recordBatchLock) {
+      publishedBatches = recordBatchList.size();
+    }
+    boolean parsed = false;
+    try {
+      try (ArrowStreamReader arrowStreamReader =
+          new ArrowStreamReader(inputStream, rootAllocator)) {
+        VectorSchemaRoot vectorSchemaRoot = arrowStreamReader.getVectorSchemaRoot();
+        if (publishedBatches == 0) {
+          // No cursor reads the metadata before the first batch is published.
+          arrowMetadata = getMetadataInformationFromSchemaRoot(vectorSchemaRoot);
+        }
+        for (int batch = 0; arrowStreamReader.loadNextBatch(); batch++) {
+          if (batch >= publishedBatches) {
+            if (!publishRecordBatch(getVectorsFromSchemaRoot(vectorSchemaRoot, rootAllocator))) {
+              throw new InterruptedIOException("Chunk released during download");
+            }
+            chunkReadyFuture.complete(null);
+          }
+          vectorSchemaRoot.clear();
+        }
+      }
+      parsed = true;
+    } finally {
+      synchronized (recordBatchLock) {
+        if (batchListState == BatchListState.RELEASED) {
+          // releaseChunk() leaves the allocator open while the stream is being parsed.
+          rootAllocator.close();
+        } else if (parsed) {
+          batchListState = BatchListState.COMPLETE;
+          recordBatchLock.notifyAll();
+          setStatus(ChunkStatus.DOWNLOAD_SUCCEEDED);
+          setStatus(ChunkStatus.PROCESSING_SUCCEEDED);
+        }
+      }
+    }
+  }
+
+  /** Publishes a record batch of an incremental chunk, or closes it if the chunk is released. */
+  private boolean publishRecordBatch(List<ValueVector> batch) {
+    synchronized (recordBatchLock) {
+      if (batchListState == BatchListState.RELEASED) {
+        batch.forEach(ValueVector::close);
+        return false;
+      }
+      recordBatchList.add(batch);
+      recordBatchLock.notifyAll();
+      return true;
+    }
   }
 
   protected List<String> getArrowMetadata() {

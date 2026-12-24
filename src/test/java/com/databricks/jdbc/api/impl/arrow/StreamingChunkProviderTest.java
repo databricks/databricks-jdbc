@@ -1259,6 +1259,33 @@ class StreamingChunkProviderTest {
               "Chunk 7 should fail due to download error");
       assertNotNull(exception, "Exception should be thrown for failing chunk");
     }
+
+    @Test
+    @DisplayName("Should free a partially published chunk when closed during its download")
+    void testCloseWhileChunkIsPartiallyPublished() throws Exception {
+      ArrowResultChunkTest.ArrowStream stream = ArrowResultChunkTest.intStream(3, 2, 4);
+      // The download stops after the first batch until close() interrupts it.
+      CountDownLatch neverOpened = new CountDownLatch(1);
+      doAnswer(
+              inv ->
+                  new ArrowResultChunkTest.StoppingInputStream(
+                      stream.bytes, stream.batchEnds[0], neverOpened, false))
+          .when(mockHttpEntity)
+          .getContent();
+      provider =
+          createProvider(
+              createLinkBatch(0, 1, stream.rows, false, Collections.emptySet()),
+              LINK_PREFETCH_WINDOW,
+              MAX_CHUNKS_IN_MEMORY);
+
+      assertTrue(provider.next());
+      AbstractArrowResultChunk chunk = provider.getChunk();
+      assertEquals(List.of(0), ArrowResultChunkTest.readRows(chunk.getChunkIterator(), 1));
+      provider.close();
+
+      assertEquals(ChunkStatus.CHUNK_RELEASED, chunk.getStatus());
+      assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+    }
   }
 
   // ==================== Category 6: Link Expiry ====================
