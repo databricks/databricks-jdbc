@@ -24,18 +24,22 @@ import com.databricks.sdk.service.sql.StatementState;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
+import java.util.function.Consumer;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.BitVector;
+import org.apache.arrow.vector.DateDayVector;
 import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
@@ -44,6 +48,7 @@ import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowStreamWriter;
+import org.apache.arrow.vector.types.DateUnit;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
@@ -189,6 +194,63 @@ class DatabricksResultSetArrowConversionTest {
     }
   }
 
+  @Test
+  void testMultiByteStringWideDecimalAndDateThroughArrowStream() throws Exception {
+    when(session.getConnectionContext())
+        .thenReturn(DatabricksConnectionContextFactory.create(JDBC_URL, new Properties()));
+    String text = "日本語 😀 ünïcödé";
+    // 38 digits, so the unscaled value does not fit in 64 bits
+    BigDecimal wide = new BigDecimal("12345678901234567890123456789012.345678");
+    List<ColumnInfo> columns =
+        List.of(
+            column(0, ColumnInfoTypeName.STRING, "STRING"),
+            column(1, ColumnInfoTypeName.DECIMAL, "DECIMAL(38,6)")
+                .setTypePrecision(38L)
+                .setTypeScale(6L),
+            column(2, ColumnInfoTypeName.DATE, "DATE"));
+    List<Field> fields =
+        List.of(
+            field("c0", ArrowType.Utf8.INSTANCE, "STRING"),
+            field("c1", new ArrowType.Decimal(38, 6, 128), "DECIMAL(38,6)"),
+            field("c2", new ArrowType.Date(DateUnit.DAY), "DATE"));
+    byte[] attachment =
+        arrowBytes(
+            fields,
+            2,
+            root -> {
+              VarCharVector strings = (VarCharVector) root.getVector(0);
+              DecimalVector decimals = (DecimalVector) root.getVector(1);
+              DateDayVector dates = (DateDayVector) root.getVector(2);
+              strings.setSafe(0, text.getBytes(StandardCharsets.UTF_8));
+              decimals.setSafe(0, wide);
+              dates.setSafe(0, (int) LocalDate.of(2024, 2, 29).toEpochDay());
+              strings.setSafe(1, "ß".getBytes(StandardCharsets.UTF_8));
+              decimals.setSafe(1, wide.negate());
+              dates.setSafe(1, (int) LocalDate.of(1500, 3, 1).toEpochDay());
+            });
+
+    try (DatabricksResultSet rs = newResultSet(columns, attachment, 2)) {
+      assertTrue(rs.next());
+      assertEquals(text, rs.getObject(1));
+      assertEquals(text, rs.getString(1));
+      assertEquals(wide, rs.getObject(2));
+      assertEquals(wide, rs.getBigDecimal(2));
+      assertEquals("12345678901234567890123456789012.345678", rs.getString(2));
+      assertEquals(Date.valueOf("2024-02-29"), rs.getObject(3));
+      assertEquals(Date.valueOf("2024-02-29"), rs.getDate(3));
+      assertEquals("2024-02-29", rs.getString(3));
+      // java.sql.Date is mutable, so every call returns a new instance.
+      assertNotSame(rs.getObject(3), rs.getObject(3));
+
+      assertTrue(rs.next());
+      assertEquals("ß", rs.getObject(1));
+      assertEquals(wide.negate(), rs.getObject(2));
+      assertEquals(Date.valueOf("1500-03-01"), rs.getObject(3));
+      assertEquals(Date.valueOf("1500-03-01"), rs.getDate(3));
+      assertFalse(rs.next());
+    }
+  }
+
   private DatabricksResultSet newResultSet() throws Exception {
     List<ColumnInfo> columns = new ArrayList<>();
     columns.add(column(0, ColumnInfoTypeName.BOOLEAN, "BOOLEAN"));
@@ -202,14 +264,19 @@ class DatabricksResultSetArrowConversionTest {
         column(7, ColumnInfoTypeName.DECIMAL, "DECIMAL(18,2)")
             .setTypePrecision(18L)
             .setTypeScale(2L));
+    return newResultSet(columns, arrowBytes(), 3);
+  }
+
+  private DatabricksResultSet newResultSet(List<ColumnInfo> columns, byte[] attachment, long rows)
+      throws Exception {
     ResultManifest manifest =
         new ResultManifest()
             .setFormat(Format.ARROW_STREAM)
             .setSchema(new ResultSchema().setColumnCount((long) columns.size()).setColumns(columns))
-            .setTotalRowCount(3L)
+            .setTotalRowCount(rows)
             .setTotalChunkCount(1L);
-    ResultData data = new ResultData().setRowCount(3L).setRowOffset(0L);
-    data.setAttachment(arrowBytes());
+    ResultData data = new ResultData().setRowCount(rows).setRowOffset(0L);
+    data.setAttachment(attachment);
     return new DatabricksResultSet(
         new StatementStatus().setState(StatementState.SUCCEEDED),
         new StatementId("statement-id"),
@@ -246,39 +313,50 @@ class DatabricksResultSetArrowConversionTest {
     fields.add(field("c5", ArrowType.Utf8.INSTANCE, "STRING"));
     fields.add(field("c6", new ArrowType.Timestamp(TimeUnit.MICROSECOND, TIME_ZONE), "TIMESTAMP"));
     fields.add(field("c7", new ArrowType.Decimal(18, 2, 128), "DECIMAL(18,2)"));
+    return arrowBytes(
+        fields,
+        3,
+        root -> {
+          BitVector booleans = (BitVector) root.getVector(0);
+          IntVector ints = (IntVector) root.getVector(1);
+          BigIntVector bigints = (BigIntVector) root.getVector(2);
+          Float8Vector doubles = (Float8Vector) root.getVector(3);
+          Float4Vector floats = (Float4Vector) root.getVector(4);
+          VarCharVector strings = (VarCharVector) root.getVector(5);
+          TimeStampMicroTZVector timestamps = (TimeStampMicroTZVector) root.getVector(6);
+          DecimalVector decimals = (DecimalVector) root.getVector(7);
+
+          booleans.setSafe(0, 1);
+          ints.setSafe(0, 7);
+          bigints.setSafe(0, 1_234_567_890_123L);
+          doubles.setSafe(0, 1.5);
+          floats.setSafe(0, 2.25f);
+          strings.setSafe(0, "héllo".getBytes(StandardCharsets.UTF_8));
+          timestamps.setSafe(0, TS_MICROS);
+          decimals.setSafe(0, new BigDecimal("12345.67"));
+          // Row 1 is left null in every vector.
+          booleans.setSafe(2, 0);
+          ints.setSafe(2, Integer.MIN_VALUE);
+          bigints.setSafe(2, Long.MAX_VALUE);
+          doubles.setSafe(2, -0.0);
+          floats.setSafe(2, -0.5f);
+          strings.setSafe(2, new byte[0]);
+          timestamps.setSafe(2, 0L);
+          decimals.setSafe(2, new BigDecimal("-0.01"));
+        });
+  }
+
+  /** Writes one record batch of {@code rows} rows, filled by {@code fill}, as an IPC stream. */
+  private static byte[] arrowBytes(List<Field> fields, int rows, Consumer<VectorSchemaRoot> fill)
+      throws Exception {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     try (BufferAllocator allocator = new RootAllocator();
         VectorSchemaRoot root = VectorSchemaRoot.create(new Schema(fields), allocator);
         ArrowStreamWriter writer = new ArrowStreamWriter(root, null, out)) {
       root.allocateNew();
-      BitVector booleans = (BitVector) root.getVector(0);
-      IntVector ints = (IntVector) root.getVector(1);
-      BigIntVector bigints = (BigIntVector) root.getVector(2);
-      Float8Vector doubles = (Float8Vector) root.getVector(3);
-      Float4Vector floats = (Float4Vector) root.getVector(4);
-      VarCharVector strings = (VarCharVector) root.getVector(5);
-      TimeStampMicroTZVector timestamps = (TimeStampMicroTZVector) root.getVector(6);
-      DecimalVector decimals = (DecimalVector) root.getVector(7);
-
-      booleans.setSafe(0, 1);
-      ints.setSafe(0, 7);
-      bigints.setSafe(0, 1_234_567_890_123L);
-      doubles.setSafe(0, 1.5);
-      floats.setSafe(0, 2.25f);
-      strings.setSafe(0, "héllo".getBytes(StandardCharsets.UTF_8));
-      timestamps.setSafe(0, TS_MICROS);
-      decimals.setSafe(0, new BigDecimal("12345.67"));
-      // Row 1 is left null in every vector.
-      booleans.setSafe(2, 0);
-      ints.setSafe(2, Integer.MIN_VALUE);
-      bigints.setSafe(2, Long.MAX_VALUE);
-      doubles.setSafe(2, -0.0);
-      floats.setSafe(2, -0.5f);
-      strings.setSafe(2, new byte[0]);
-      timestamps.setSafe(2, 0L);
-      decimals.setSafe(2, new BigDecimal("-0.01"));
-      root.getFieldVectors().forEach(v -> v.setValueCount(3));
-      root.setRowCount(3);
+      fill.accept(root);
+      root.getFieldVectors().forEach(v -> v.setValueCount(rows));
+      root.setRowCount(rows);
       writer.start();
       writer.writeBatch();
       writer.end();

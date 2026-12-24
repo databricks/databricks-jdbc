@@ -291,6 +291,10 @@ public class ArrowResult implements IExecutionResult {
           "Column index out of bounds: " + columnIndex, DatabricksDriverErrorCode.INVALID_STATE);
     }
     ColumnInfo columnInfo = columnInfos.get(columnIndex);
+    ArrowColumnReader reader = chunkIterator.getColumnReader(columnIndex, columnInfo);
+    if (reader != null) {
+      return reader.read(chunkIterator.getRowInRecordBatch());
+    }
     ColumnInfoTypeName requiredType = columnInfo.getTypeName();
     String arrowMetadata = chunkIterator.getType(columnIndex);
     if (arrowMetadata == null) {
@@ -382,6 +386,7 @@ public class ArrowResult implements IExecutionResult {
   @Override
   public void close() {
     isClosed = true;
+    chunkIterator = null;
     chunkProvider.close();
   }
 

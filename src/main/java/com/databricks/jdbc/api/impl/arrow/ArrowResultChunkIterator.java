@@ -6,6 +6,7 @@ import com.databricks.jdbc.common.util.DatabricksTypeUtil;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,9 @@ public class ArrowResultChunkIterator {
   private final AbstractArrowResultChunk resultChunk;
   private final boolean[] timeColumns;
   private final Map<Integer, ComplexDataTypeParser[]> complexParsers = new HashMap<>();
+
+  // readers of the current record batch: null until first use, NONE for converter columns
+  private ArrowColumnReader[] columnReaders;
 
   // total number of record batches in the chunk
   private final int recordBatchesInChunk;
@@ -42,6 +46,7 @@ public class ArrowResultChunkIterator {
     for (int index = 0; index < timeColumns.length; index++) {
       timeColumns[index] = DatabricksTypeUtil.isTimeType(metadata.get(index));
     }
+    this.columnReaders = new ArrowColumnReader[timeColumns.length];
     this.recordBatchesInChunk = resultChunk.getRecordBatchCountInChunk();
     // start before first batch
     this.recordBatchCursorInChunk = -1;
@@ -83,6 +88,7 @@ public class ArrowResultChunkIterator {
         resultChunk.recordBatchList.get(recordBatchCursorInChunk).get(0).getValueCount();
     lastReadableRowInRecordBatch =
         (int) Math.min(rowsInRecordBatch, resultChunk.numRows - rowsReadBeforeRecordBatch) - 1;
+    Arrays.fill(columnReaders, null);
     return true;
   }
 
@@ -131,6 +137,42 @@ public class ArrowResultChunkIterator {
                 || requiredType == ColumnInfoTypeName.STRUCT
             ? getComplexParser(columnIndex, geoSpatialSupportEnabled)
             : null);
+  }
+
+  /**
+   * Returns the reader of the column in the current record batch, or null if the value must be read
+   * with {@link #getColumnObjectAtCurrentRow}. The reader is bound on first use in each batch.
+   */
+  ArrowColumnReader getColumnReader(int columnIndex, ColumnInfo columnInfo) {
+    if (columnIndex >= columnReaders.length) {
+      columnReaders = Arrays.copyOf(columnReaders, columnIndex + 1);
+    }
+    ArrowColumnReader reader = columnReaders[columnIndex];
+    if (reader == null) {
+      reader = bindColumnReader(columnIndex, columnInfo);
+      columnReaders[columnIndex] = reader;
+    }
+    return reader == ArrowColumnReader.NONE ? null : reader;
+  }
+
+  private ArrowColumnReader bindColumnReader(int columnIndex, ColumnInfo columnInfo) {
+    if (columnIndex < timeColumns.length && timeColumns[columnIndex]) {
+      return ArrowColumnReader.NONE; // read as TIME by the converter
+    }
+    String arrowMetadata = getType(columnIndex);
+    if (arrowMetadata == null) {
+      arrowMetadata = columnInfo.getTypeText();
+    }
+    return ArrowColumnReader.forColumn(
+        resultChunk.getColumnVector(recordBatchCursorInChunk, columnIndex),
+        columnInfo.getTypeName(),
+        arrowMetadata,
+        columnInfo.getTypeScale());
+  }
+
+  /** Returns the index of the current row in the current record batch. */
+  int getRowInRecordBatch() {
+    return rowCursorInRecordBatch;
   }
 
   ComplexDataTypeParser getComplexParser(int columnIndex, boolean geoSpatialSupportEnabled) {

@@ -4,6 +4,7 @@ import static com.databricks.jdbc.TestConstants.*;
 import static java.lang.Math.min;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,6 +39,7 @@ import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import com.databricks.sdk.service.sql.BaseChunkInfo;
 import com.google.common.collect.ImmutableList;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
@@ -46,6 +48,7 @@ import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.ValueVector;
+import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.dictionary.DictionaryProvider;
 import org.apache.arrow.vector.ipc.ArrowStreamWriter;
@@ -309,13 +312,15 @@ public class ArrowResultTest {
     ArrowResult result =
         new ArrowResult(resultManifest, resultData, STATEMENT_ID, session, mockHttpClient);
     result.next();
+    // Binds the typed reader of column 0; the bounds check must still run before any reader.
+    assertInstanceOf(Integer.class, result.getObject(0));
 
     // An out-of-range column index must throw a spec-compliant DatabricksSQLException, not a raw
     // java.lang.IndexOutOfBoundsException (JDBC contract; matches the Thrift/inline result impls).
     DatabricksSQLException tooHigh =
         assertThrows(DatabricksSQLException.class, () -> result.getObject(5));
     assertEquals("INVALID_STATE", tooHigh.getSQLState());
-    assertTrue(tooHigh.getMessage().contains("Column index out of bounds"));
+    assertTrue(tooHigh.getMessage().contains("Column index out of bounds: 5"));
 
     DatabricksSQLException negative =
         assertThrows(DatabricksSQLException.class, () -> result.getObject(-1));
@@ -1281,6 +1286,83 @@ public class ArrowResultTest {
     }
   }
 
+  @Test
+  public void testGetObjectKeepsComplexAndGeospatialHandlingForEveryFlag() throws Exception {
+    List<ColumnInfo> columns =
+        List.of(
+            new ColumnInfo()
+                .setPosition(0L)
+                .setName("s")
+                .setTypeName(ColumnInfoTypeName.STRING)
+                .setTypeText("STRING"),
+            new ColumnInfo()
+                .setPosition(1L)
+                .setName("st")
+                .setTypeName(ColumnInfoTypeName.STRUCT)
+                .setTypeText("STRUCT<a:INT>"),
+            new ColumnInfo()
+                .setPosition(2L)
+                .setName("g")
+                .setTypeName(ColumnInfoTypeName.GEOMETRY)
+                .setTypeText("GEOMETRY(4326)"));
+    List<String> arrowMetadata = List.of("STRING", "STRUCT<a:INT>", "GEOMETRY(4326)");
+    try (RootAllocator allocator = new RootAllocator()) {
+      for (String complexSupport : new String[] {"0", "1"}) {
+        for (String geoSpatialSupport : new String[] {"0", "1"}) {
+          Properties props = new Properties();
+          props.setProperty("EnableComplexDatatypeSupport", complexSupport);
+          props.setProperty("EnableGeoSpatialSupport", geoSpatialSupport);
+          AbstractArrowResultChunk chunk =
+              stringRowChunk(
+                  allocator, arrowMetadata, "plain", "{\"a\":1}", "SRID=4326;POINT(1 2)");
+          ArrowResult result = resultOverChunks(List.of(chunk), columns, props);
+          assertTrue(result.next());
+          ArrowResultChunkIterator expectedIterator = chunk.getChunkIterator();
+          expectedIterator.nextRow();
+          for (int column = 0; column < columns.size(); column++) {
+            String ctx =
+                "column " + column + " complex " + complexSupport + " geo " + geoSpatialSupport;
+            ColumnInfo info = columns.get(column);
+            Object expected =
+                ArrowResult.getObjectWithComplexTypeHandling(
+                    session,
+                    expectedIterator,
+                    column,
+                    info.getTypeName(),
+                    arrowMetadata.get(column),
+                    info);
+            Object actual = result.getObject(column);
+            assertEquals(expected.getClass(), actual.getClass(), ctx);
+            assertEquals(expected.toString(), actual.toString(), ctx);
+          }
+          result.close();
+          chunk.releaseChunk();
+        }
+      }
+    }
+  }
+
+  /** A one-row chunk with one VARCHAR column per value. */
+  private static AbstractArrowResultChunk stringRowChunk(
+      RootAllocator allocator, List<String> arrowMetadata, String... values) throws Exception {
+    ArrowResultChunk chunk =
+        ArrowResultChunk.builder()
+            .withStatementId(STATEMENT_ID)
+            .withChunkInfo(new BaseChunkInfo().setChunkIndex(0L).setRowOffset(0L).setRowCount(1L))
+            .withChunkStatus(ChunkStatus.PROCESSING_SUCCEEDED)
+            .build();
+    List<ValueVector> batch = new ArrayList<>();
+    for (String value : values) {
+      VarCharVector vector = new VarCharVector("c", allocator);
+      vector.setSafe(0, value.getBytes(StandardCharsets.UTF_8));
+      vector.setValueCount(1);
+      batch.add(vector);
+    }
+    chunk.recordBatchList = new ArrayList<>(List.of(batch));
+    chunk.arrowMetadata = arrowMetadata;
+    return chunk;
+  }
+
   private static void assertNextRow(ArrowResult result, long row, int value) throws Exception {
     assertTrue(result.next());
     assertEquals(row, result.getCurrentRow());
@@ -1314,9 +1396,6 @@ public class ArrowResultTest {
 
   /** An INT result whose chunk provider serves {@code chunks} in order. */
   private ArrowResult resultOverChunks(List<AbstractArrowResultChunk> chunks) throws Exception {
-    IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContextFactory.create(JDBC_URL, new Properties());
-    when(session.getConnectionContext()).thenReturn(connectionContext);
     List<ColumnInfo> columns =
         List.of(
             new ColumnInfo()
@@ -1324,6 +1403,17 @@ public class ArrowResultTest {
                 .setName("i")
                 .setTypeName(ColumnInfoTypeName.INT)
                 .setTypeText("INT"));
+    return resultOverChunks(chunks, columns, new Properties());
+  }
+
+  /** A result with the given columns whose chunk provider serves {@code chunks} in order. */
+  private ArrowResult resultOverChunks(
+      List<AbstractArrowResultChunk> chunks, List<ColumnInfo> columns, Properties props)
+      throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(JDBC_URL, props);
+    // Only columns read with the converter consult the connection flags; typed readers do not.
+    lenient().when(session.getConnectionContext()).thenReturn(connectionContext);
     ResultManifest manifest =
         new ResultManifest()
             .setTotalChunkCount(0L)

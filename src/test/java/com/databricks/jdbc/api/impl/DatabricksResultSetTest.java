@@ -3,10 +3,13 @@ package com.databricks.jdbc.api.impl;
 import static com.databricks.jdbc.api.impl.DatabricksResultSet.AFFECTED_ROWS_COUNT;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.VARIANT;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -63,6 +66,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -1094,6 +1098,66 @@ public class DatabricksResultSetTest {
     when(mockedExecutionResult.getObject(2)).thenReturn(expected);
     when(mockedResultSetMetadata.getColumnNameIndex("columnLabel")).thenReturn(3);
     assertEquals(expected, resultSet.getObject("columnLabel"));
+  }
+
+  @Test
+  void testGetObjectSkipsConversionOnlyForExactImmutableValues() throws SQLException {
+    DatabricksResultSet resultSet = getResultSet(StatementState.SUCCEEDED, null);
+    when(mockedResultSetMetadata.getColumnTypeName(anyInt())).thenReturn("");
+    Object[][] unconverted = {
+      {Types.TINYINT, (byte) 1},
+      {Types.SMALLINT, (short) 2},
+      {Types.INTEGER, 1_000},
+      {Types.BIGINT, 1L << 40},
+      {Types.FLOAT, 1.5f},
+      {Types.DOUBLE, 2.5},
+      {Types.DECIMAL, new BigDecimal("12345678901234567890.123")},
+      {Types.BOOLEAN, true},
+      {Types.BIT, false},
+      {Types.VARCHAR, "text"},
+      {Types.CHAR, "c"},
+    };
+    // Class mismatches and mutable values still go through ConverterHelper.
+    Object[][] converted = {
+      {Types.INTEGER, "42", 42},
+      {Types.DECIMAL, "1.50", new BigDecimal("1.50")},
+      {Types.BIGINT, 7, 7L},
+      {Types.INTEGER, 7L, 7},
+      {Types.DATE, Date.valueOf("2024-02-29"), Date.valueOf("2024-02-29")},
+      {
+        Types.TIMESTAMP,
+        Timestamp.valueOf("2024-02-29 01:02:03.456"),
+        Timestamp.valueOf("2024-02-29 01:02:03.456")
+      },
+    };
+    byte[] bytes = {1, 2, 3};
+    try (MockedStatic<ConverterHelper> converters =
+        mockStatic(ConverterHelper.class, CALLS_REAL_METHODS)) {
+      for (Object[] value : unconverted) {
+        when(mockedResultSetMetadata.getColumnType(3)).thenReturn((Integer) value[0]);
+        when(mockedExecutionResult.getObject(2)).thenReturn(value[1]);
+        assertSame(value[1], resultSet.getObject(3), "SQL type " + value[0]);
+        assertFalse(resultSet.wasNull());
+      }
+      converters.verify(() -> ConverterHelper.convertSqlTypeToJavaType(anyInt(), any()), never());
+
+      for (Object[] value : converted) {
+        when(mockedResultSetMetadata.getColumnType(3)).thenReturn((Integer) value[0]);
+        when(mockedExecutionResult.getObject(2)).thenReturn(value[1]);
+        Object actual = resultSet.getObject(3);
+        assertEquals(value[2].getClass(), actual.getClass(), "SQL type " + value[0]);
+        assertEquals(value[2], actual, "SQL type " + value[0]);
+      }
+      when(mockedResultSetMetadata.getColumnType(3)).thenReturn(Types.BINARY);
+      when(mockedExecutionResult.getObject(2)).thenReturn(bytes);
+      assertArrayEquals(bytes, (byte[]) resultSet.getObject(3));
+      converters.verify(
+          () -> ConverterHelper.convertSqlTypeToJavaType(anyInt(), any()),
+          times(converted.length + 1));
+    }
+    when(mockedExecutionResult.getObject(2)).thenReturn(null);
+    assertNull(resultSet.getObject(3));
+    assertTrue(resultSet.wasNull());
   }
 
   @Test
