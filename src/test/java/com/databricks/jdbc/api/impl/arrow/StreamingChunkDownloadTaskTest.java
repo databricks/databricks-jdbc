@@ -20,7 +20,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.http.HttpEntity;
 import org.apache.http.StatusLine;
@@ -96,6 +99,66 @@ public class StreamingChunkDownloadTaskTest {
         assertThrows(ExecutionException.class, () -> downloadFuture.get());
     // Not a DatabricksSQLException, so no CHUNK_DOWNLOAD_ERROR telemetry is exported.
     assertInstanceOf(InterruptedIOException.class, executionException.getCause());
+    // A cursor waiting for a later batch is woken with the same cancellation.
+    verify(chunk).failRecordBatches(executionException.getCause());
+  }
+
+  @Test
+  void releasedChunk_isCancelledWithoutRetryOrFailureReport() throws Exception {
+    // The first batch was published, then the result set moved on and released the chunk.
+    downloadFuture.complete(null);
+    when(chunk.getChunkReadyFuture()).thenReturn(downloadFuture);
+    when(chunk.isChunkLinkInvalid()).thenReturn(false);
+    when(chunk.getStatus()).thenReturn(ChunkStatus.CHUNK_RELEASED);
+    doThrow(new InterruptedIOException("Chunk released during download"))
+        .when(chunk)
+        .downloadData(httpClient, CompressionCodec.NONE, CLOUD_FETCH_SPEED_THRESHOLD);
+
+    assertDoesNotThrow(() -> downloadTask.call());
+
+    verify(chunk, times(1))
+        .downloadData(httpClient, CompressionCodec.NONE, CLOUD_FETCH_SPEED_THRESHOLD);
+    verify(chunk, never()).setStatus(ChunkStatus.DOWNLOAD_RETRY);
+    verify(chunk).failRecordBatches(isA(InterruptedIOException.class));
+  }
+
+  @Test
+  void retryAfterPublishedBatchesDeliversEveryRowOnceInOrder() throws Exception {
+    ArrowResultChunkTest.ArrowStream stream = ArrowResultChunkTest.intStream(3, 2, 4);
+    ArrowResultChunk realChunk = ArrowResultChunkTest.incrementalChunk(stream.rows);
+    // The first attempt publishes two batches and fails once the cursor is in the second one.
+    CountDownLatch gate = new CountDownLatch(1);
+    CloseableHttpResponse failedAttempt =
+        ArrowResultChunkTest.response(
+            new ArrowResultChunkTest.StoppingInputStream(
+                stream.bytes, stream.batchEnds[1], gate, true));
+    CloseableHttpResponse retry =
+        ArrowResultChunkTest.response(new ByteArrayInputStream(stream.bytes));
+    when(httpClient.execute(any(HttpGet.class), eq(true))).thenReturn(failedAttempt, retry);
+    StreamingChunkDownloadTask task =
+        new StreamingChunkDownloadTask(
+            realChunk,
+            httpClient,
+            CompressionCodec.NONE,
+            linkRefresher,
+            CLOUD_FETCH_SPEED_THRESHOLD);
+    FutureTask<Void> download = new FutureTask<>(task);
+    new Thread(download, "chunk-download").start();
+
+    realChunk.getChunkReadyFuture().get(10, TimeUnit.SECONDS);
+    ArrowResultChunkIterator iterator = realChunk.getChunkIterator();
+    List<Integer> rows = new ArrayList<>(ArrowResultChunkTest.readRows(iterator, 4));
+    gate.countDown();
+    // The retry reads the published batches again before the last one.
+    rows.addAll(ArrowResultChunkTest.readRows(iterator, 5));
+
+    assertFalse(iterator.nextRow());
+    download.get(10, TimeUnit.SECONDS);
+    assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8), rows);
+    verify(httpClient, times(2)).execute(any(HttpGet.class), eq(true));
+    assertEquals(ChunkStatus.PROCESSING_SUCCEEDED, realChunk.getStatus());
+    assertTrue(realChunk.releaseChunk());
+    assertEquals(0, realChunk.rootAllocator.getAllocatedMemory());
   }
 
   @Test
@@ -152,6 +215,8 @@ public class StreamingChunkDownloadTaskTest {
     ExecutionException executionException =
         assertThrows(ExecutionException.class, () -> downloadFuture.get());
     assertInstanceOf(DatabricksSQLException.class, executionException.getCause());
+    // A cursor reading batches published before the failure gets the same failure.
+    verify(chunk).failRecordBatches(executionException.getCause());
   }
 
   @Test

@@ -44,6 +44,7 @@ public class ArrowResultChunk extends AbstractArrowResultChunk {
         builder.expiryTime,
         builder.chunkReadyTimeoutSeconds);
     this.connectionContext = builder.connectionContext;
+    this.incrementalBatches = builder.incrementalBatches;
     if (builder.inputStream != null) {
       // Data is already available
       try {
@@ -100,16 +101,21 @@ public class ArrowResultChunk extends AbstractArrowResultChunk {
       InputStream body = DecompressionUtil.decompressToInputStream(counted, compressionCodec, ctx);
       // Arrow's interruptible channel closes its source on the interrupting thread (e.g. the one
       // closing the result set), which would drain the live body there. Only this thread closes it.
-      ArrowData arrowData = readArrowData(CloseShieldInputStream.wrap(body));
-      if (Thread.currentThread().isInterrupted()) {
-        // An interrupted Arrow read returns early without batches; never report it as complete.
-        purgeArrowData(arrowData.getValueVectors());
-        throw new InterruptedIOException("Chunk download interrupted");
+      if (incrementalBatches) {
+        // An interrupted read throws here, so returning means the whole stream was parsed.
+        publishArrowData(CloseShieldInputStream.wrap(body));
+      } else {
+        ArrowData arrowData = readArrowData(CloseShieldInputStream.wrap(body));
+        if (Thread.currentThread().isInterrupted()) {
+          // An interrupted Arrow read returns early without batches; never report it as complete.
+          purgeArrowData(arrowData.getValueVectors());
+          throw new InterruptedIOException("Chunk download interrupted");
+        }
+        // Install the batches before draining the body: if the drain stalls and the chunk is
+        // released meanwhile, releaseChunk() must find and free them.
+        setStatus(ChunkStatus.DOWNLOAD_SUCCEEDED);
+        setArrowData(arrowData);
       }
-      // Install the batches before draining the body: if the drain stalls and the chunk is
-      // released meanwhile, releaseChunk() must find and free them.
-      setStatus(ChunkStatus.DOWNLOAD_SUCCEEDED);
-      setArrowData(arrowData);
       try {
         // Drain the few trailing bytes so the connection is reused. On failure paths
         // response.close() discards the connection instead of draining it.
@@ -129,11 +135,12 @@ public class ArrowResultChunk extends AbstractArrowResultChunk {
           downloadTimeMs,
           (System.nanoTime() - startTime) / 1_000_000 - downloadTimeMs);
     } catch (Exception e) {
-      if (Thread.currentThread().isInterrupted()) {
+      if (Thread.currentThread().isInterrupted()
+          || (incrementalBatches && getStatus() == ChunkStatus.CHUNK_RELEASED)) {
         // Cancellation (e.g. the result set was closed early), not a failure: skip
         // handleFailure so no error is logged or exported as telemetry. Decided by the interrupt
-        // flag, not the exception type: SocketTimeoutException is an InterruptedIOException too
-        // and must remain a retryable failure.
+        // flag or the release, not the exception type: SocketTimeoutException is an
+        // InterruptedIOException too and must remain a retryable failure.
         LOGGER.debug(
             "Download cancelled for chunk index {} and statement {}",
             chunkIndex,
@@ -224,6 +231,7 @@ public class ArrowResultChunk extends AbstractArrowResultChunk {
     private int chunkReadyTimeoutSeconds =
         Integer.parseInt(DatabricksJdbcUrlParams.CHUNK_READY_TIMEOUT_SECONDS.getDefaultValue());
     private IDatabricksConnectionContext connectionContext;
+    private boolean incrementalBatches;
 
     public Builder withStatementId(StatementId statementId) {
       this.statementId = statementId;
@@ -287,6 +295,15 @@ public class ArrowResultChunk extends AbstractArrowResultChunk {
 
     public Builder withChunkReadyTimeoutSeconds(int chunkReadyTimeoutSeconds) {
       this.chunkReadyTimeoutSeconds = chunkReadyTimeoutSeconds;
+      return this;
+    }
+
+    /**
+     * Makes record batches readable as they are downloaded and parsed. Only for chunks downloaded
+     * by {@link StreamingChunkDownloadTask}, which reports failures after the first batch.
+     */
+    Builder withIncrementalBatches() {
+      this.incrementalBatches = true;
       return this;
     }
 

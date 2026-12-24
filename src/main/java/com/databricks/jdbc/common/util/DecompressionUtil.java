@@ -81,7 +81,7 @@ public class DecompressionUtil {
       throws IOException {
     if (compressionCodec == CompressionCodec.LZ4_FRAME) {
       LOGGER.debug("Streaming LZ4 Frame decompression. Context: {}", context);
-      return new LZ4FrameInputStream(compressedStream);
+      return new LZ4FrameInputStream(compressedStream, Lz4.DECOMPRESSOR, Lz4.XXHASH_32);
     }
     return compressedStream;
   }

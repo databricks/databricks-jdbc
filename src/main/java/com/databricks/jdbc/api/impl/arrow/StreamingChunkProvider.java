@@ -266,7 +266,7 @@ public class StreamingChunkProvider implements ChunkProvider {
           DatabricksDriverErrorCode.CHUNK_READY_ERROR);
     }
 
-    // Wait for chunk to be ready (downloaded and processed)
+    // Wait for the chunk's first record batch; the cursor waits for the others as it reaches them
     try {
       chunk.waitForChunkReady();
     } catch (InterruptedException e) {
@@ -530,6 +530,7 @@ public class StreamingChunkProvider implements ChunkProvider {
             .withChunkMetadata(chunkIndex, rowCount, rowOffset)
             .withChunkReadyTimeoutSeconds(chunkReadyTimeoutSeconds)
             .withConnectionContext(connectionContext)
+            .withIncrementalBatches()
             .build();
 
     chunk.setChunkLink(link);

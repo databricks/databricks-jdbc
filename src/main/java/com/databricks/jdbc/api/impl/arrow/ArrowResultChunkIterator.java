@@ -20,11 +20,11 @@ public class ArrowResultChunkIterator {
   // readers of the current record batch: null until first use, NONE for converter columns
   private ArrowColumnReader[] columnReaders;
 
-  // total number of record batches in the chunk
-  private final int recordBatchesInChunk;
-
   // index of record batch in chunk
   private int recordBatchCursorInChunk;
+
+  // vectors of the current record batch
+  private List<ValueVector> recordBatch;
 
   // total number of rows in record batch under consideration
   private int rowsInRecordBatch;
@@ -47,7 +47,6 @@ public class ArrowResultChunkIterator {
       timeColumns[index] = DatabricksTypeUtil.isTimeType(metadata.get(index));
     }
     this.columnReaders = new ArrowColumnReader[timeColumns.length];
-    this.recordBatchesInChunk = resultChunk.getRecordBatchCountInChunk();
     // start before first batch
     this.recordBatchCursorInChunk = -1;
     // initialize to -1
@@ -60,9 +59,9 @@ public class ArrowResultChunkIterator {
 
   /**
    * Moves iterator to the next row of the chunk. Returns false if it is at the last row in the
-   * chunk.
+   * chunk. Waits for the next record batch if the chunk is still being parsed.
    */
-  boolean nextRow() {
+  boolean nextRow() throws DatabricksSQLException {
     if (rowCursorInRecordBatch < lastReadableRowInRecordBatch) {
       rowCursorInRecordBatch++;
       return true;
@@ -70,22 +69,29 @@ public class ArrowResultChunkIterator {
     return nextRowInNextRecordBatch();
   }
 
-  private boolean nextRowInNextRecordBatch() {
+  private boolean nextRowInNextRecordBatch() throws DatabricksSQLException {
     if (!hasNextRow()) {
       return false;
+    }
+    // Find the next non-empty record batch before moving, so a failed wait keeps the cursor. The
+    // number of rows in a record batch is the number of values in its first column vector.
+    int nextRecordBatch = recordBatchCursorInChunk + 1;
+    List<ValueVector> vectors = resultChunk.awaitRecordBatch(nextRecordBatch);
+    while (vectors != null && vectors.get(0).getValueCount() == 0) {
+      vectors = resultChunk.awaitRecordBatch(++nextRecordBatch);
+    }
+    if (vectors == null) {
+      return false; // the stream had fewer rows than the chunk row count
+    }
+    for (int passed = Math.max(recordBatchCursorInChunk, 0); passed < nextRecordBatch; passed++) {
+      resultChunk.closeRecordBatch(passed);
     }
     rowsReadBeforeRecordBatch += rowCursorInRecordBatch + 1;
     // reset rowCursor to 0
     rowCursorInRecordBatch = 0;
-    // Fetches number of rows in the record batch using the number of values in the first column
-    // vector
-    recordBatchCursorInChunk++;
-    while (recordBatchCursorInChunk < recordBatchesInChunk
-        && resultChunk.recordBatchList.get(recordBatchCursorInChunk).get(0).getValueCount() == 0) {
-      recordBatchCursorInChunk++;
-    }
-    rowsInRecordBatch =
-        resultChunk.recordBatchList.get(recordBatchCursorInChunk).get(0).getValueCount();
+    recordBatchCursorInChunk = nextRecordBatch;
+    recordBatch = vectors;
+    rowsInRecordBatch = vectors.get(0).getValueCount();
     lastReadableRowInRecordBatch =
         (int) Math.min(rowsInRecordBatch, resultChunk.numRows - rowsReadBeforeRecordBatch) - 1;
     Arrays.fill(columnReaders, null);
@@ -101,7 +107,7 @@ public class ArrowResultChunkIterator {
     // If there are more rows in record batch
     return (rowCursorInRecordBatch < rowsInRecordBatch - 1)
         // or there are more record batches to be processed
-        || (recordBatchCursorInChunk < recordBatchesInChunk - 1);
+        || resultChunk.hasRecordBatchAfter(recordBatchCursorInChunk);
   }
 
   /** Returns object in the current row at the specified columnIndex. */
@@ -118,8 +124,7 @@ public class ArrowResultChunkIterator {
       ColumnInfo columnInfo,
       boolean geoSpatialSupportEnabled)
       throws DatabricksSQLException {
-    ValueVector columnVector =
-        this.resultChunk.getColumnVector(this.recordBatchCursorInChunk, columnIndex);
+    ValueVector columnVector = recordBatch.get(columnIndex);
     if ((requiredType == null || requiredType == ColumnInfoTypeName.STRING)
         && columnIndex < timeColumns.length
         && timeColumns[columnIndex]) {
@@ -164,7 +169,7 @@ public class ArrowResultChunkIterator {
       arrowMetadata = columnInfo.getTypeText();
     }
     return ArrowColumnReader.forColumn(
-        resultChunk.getColumnVector(recordBatchCursorInChunk, columnIndex),
+        recordBatch.get(columnIndex),
         columnInfo.getTypeName(),
         arrowMetadata,
         columnInfo.getTypeScale());
@@ -184,7 +189,7 @@ public class ArrowResultChunkIterator {
     int flagIndex = geoSpatialSupportEnabled ? 1 : 0;
     ComplexDataTypeParser parser = columnParsers[flagIndex];
     if (parser == null) {
-      ValueVector vector = resultChunk.getColumnVector(recordBatchCursorInChunk, columnIndex);
+      ValueVector vector = recordBatch.get(columnIndex);
       parser =
           ArrowToJavaObjectConverter.parserFor(
               vector, getType(columnIndex), geoSpatialSupportEnabled);
@@ -198,8 +203,7 @@ public class ArrowResultChunkIterator {
    * #getJavaTimeObjectAtCurrentRow}.
    */
   boolean hasJavaTimeVector(int columnIndex) {
-    return ArrowToJavaObjectConverter.isJavaTimeVector(
-        this.resultChunk.getColumnVector(this.recordBatchCursorInChunk, columnIndex));
+    return ArrowToJavaObjectConverter.isJavaTimeVector(recordBatch.get(columnIndex));
   }
 
   /**
@@ -207,9 +211,8 @@ public class ArrowResultChunkIterator {
    * straight from the vector. See {@link ArrowToJavaObjectConverter#convertToJavaTime}.
    */
   Object getJavaTimeObjectAtCurrentRow(int columnIndex) throws DatabricksSQLException {
-    ValueVector columnVector =
-        this.resultChunk.getColumnVector(this.recordBatchCursorInChunk, columnIndex);
-    return ArrowToJavaObjectConverter.convertToJavaTime(columnVector, this.rowCursorInRecordBatch);
+    return ArrowToJavaObjectConverter.convertToJavaTime(
+        recordBatch.get(columnIndex), this.rowCursorInRecordBatch);
   }
 
   String getType(int columnIndex) {

@@ -82,6 +82,11 @@ public class DecompressionUtilTest {
         expected.toByteArray(),
         IOUtils.toByteArray(
             DecompressionUtil.decompressLazy(compressed, CompressionCodec.LZ4_FRAME, CONTEXT)));
+    assertArrayEquals(
+        expected.toByteArray(),
+        IOUtils.toByteArray(
+            DecompressionUtil.decompressToInputStream(
+                new ByteArrayInputStream(compressed), CompressionCodec.LZ4_FRAME, CONTEXT)));
 
     // Flip a byte of the trailing content checksum.
     byte[] corrupted = checksummedFrame(second);
@@ -89,12 +94,18 @@ public class DecompressionUtilTest {
     assertThrows(
         DatabricksParsingException.class,
         () -> DecompressionUtil.decompress(corrupted, CompressionCodec.LZ4_FRAME, CONTEXT));
-    // The lazy path reports the mismatch when the stream is read.
+    // The streaming paths report the mismatch when the stream is read.
     assertThrows(
         IOException.class,
         () ->
             IOUtils.toByteArray(
                 DecompressionUtil.decompressLazy(corrupted, CompressionCodec.LZ4_FRAME, CONTEXT)));
+    assertThrows(
+        IOException.class,
+        () ->
+            IOUtils.toByteArray(
+                DecompressionUtil.decompressToInputStream(
+                    new ByteArrayInputStream(corrupted), CompressionCodec.LZ4_FRAME, CONTEXT)));
   }
 
   @Test
@@ -107,6 +118,9 @@ public class DecompressionUtilTest {
       DecompressionUtil.decompress(compressed, CompressionCodec.LZ4_FRAME, CONTEXT);
       IOUtils.toByteArray(
           DecompressionUtil.decompressLazy(compressed, CompressionCodec.LZ4_FRAME, CONTEXT));
+      IOUtils.toByteArray(
+          DecompressionUtil.decompressToInputStream(
+              new ByteArrayInputStream(compressed), CompressionCodec.LZ4_FRAME, CONTEXT));
       factory.verify(LZ4Factory::fastestInstance, Mockito.never());
     }
   }
@@ -132,6 +146,9 @@ public class DecompressionUtilTest {
           DecompressionUtil.decompress(compressed, CompressionCodec.LZ4_FRAME, CONTEXT));
       IOUtils.toByteArray(
           DecompressionUtil.decompressLazy(compressed, CompressionCodec.LZ4_FRAME, CONTEXT));
+      IOUtils.toByteArray(
+          DecompressionUtil.decompressToInputStream(
+              new ByteArrayInputStream(compressed), CompressionCodec.LZ4_FRAME, CONTEXT));
       factory.verify(XXHashFactory::fastestInstance, Mockito.never());
     }
   }

@@ -86,7 +86,8 @@ public class StreamingChunkDownloadTask implements Callable<Void> {
               retries);
 
         } catch (IOException | SQLException e) {
-          if (Thread.currentThread().isInterrupted()) {
+          if (Thread.currentThread().isInterrupted()
+              || chunk.getStatus() == ChunkStatus.CHUNK_RELEASED) {
             // Cancelled (e.g. result set closed early): stop without retrying or reporting.
             cancelled = true;
             break;
@@ -129,29 +130,32 @@ public class StreamingChunkDownloadTask implements Callable<Void> {
         LOGGER.debug("Download cancelled for chunk {}", chunk.getChunkIndex());
         chunk.setStatus(ChunkStatus.DOWNLOAD_FAILED);
         // Not a DatabricksSQLException: a cancellation must not export failure telemetry.
-        chunk
-            .getChunkReadyFuture()
-            .completeExceptionally(
-                new InterruptedIOException(
-                    "Download cancelled for chunk " + chunk.getChunkIndex()));
+        fail(new InterruptedIOException("Download cancelled for chunk " + chunk.getChunkIndex()));
       } else {
         LOGGER.error(
             "Download failed for chunk {}: {}",
             chunk.getChunkIndex(),
             uncaughtException != null ? uncaughtException.getMessage() : "unknown");
         chunk.setStatus(ChunkStatus.DOWNLOAD_FAILED);
-        chunk
-            .getChunkReadyFuture()
-            .completeExceptionally(
-                new DatabricksSQLException(
-                    "Download failed for chunk " + chunk.getChunkIndex(),
-                    uncaughtException,
-                    DatabricksDriverErrorCode.CHUNK_DOWNLOAD_ERROR));
+        fail(
+            new DatabricksSQLException(
+                "Download failed for chunk " + chunk.getChunkIndex(),
+                uncaughtException,
+                DatabricksDriverErrorCode.CHUNK_DOWNLOAD_ERROR));
       }
 
       DatabricksThreadContextHolder.clearAllContext();
     }
 
     return null;
+  }
+
+  /**
+   * Reports a failure to the consumer: through the ready future before the first batch is
+   * published, and through the chunk's record batches after it.
+   */
+  private void fail(Exception failure) {
+    chunk.getChunkReadyFuture().completeExceptionally(failure);
+    chunk.failRecordBatches(failure);
   }
 }
