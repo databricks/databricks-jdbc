@@ -968,8 +968,43 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
             "VARIANT type only supports String objects, got: " + obj.getClass().getSimpleName());
       }
     }
+    if (isConvertedImmutableValue(columnType, obj)) {
+      return obj;
+    }
     // TODO: Add separate handling for INTERVAL JSON_ARRAY result format.
     return ConverterHelper.convertSqlTypeToJavaType(columnType, obj);
+  }
+
+  /**
+   * Returns true if {@link ConverterHelper#convertSqlTypeToJavaType} would return a value equal to
+   * {@code obj} for the column type, because obj already has the immutable class it converts to.
+   */
+  private static boolean isConvertedImmutableValue(int columnType, Object obj) {
+    Class<?> type = obj.getClass();
+    switch (columnType) {
+      case Types.TINYINT:
+        return type == Byte.class;
+      case Types.SMALLINT:
+        return type == Short.class;
+      case Types.INTEGER:
+        return type == Integer.class;
+      case Types.BIGINT:
+        return type == Long.class;
+      case Types.FLOAT:
+        return type == Float.class;
+      case Types.DOUBLE:
+        return type == Double.class;
+      case Types.DECIMAL:
+        return type == BigDecimal.class;
+      case Types.BOOLEAN:
+      case Types.BIT:
+        return type == Boolean.class;
+      case Types.VARCHAR:
+      case Types.CHAR:
+        return type == String.class;
+      default:
+        return false;
+    }
   }
 
   private Object handleGeospatialType(Object obj, String columnName) throws DatabricksSQLException {
