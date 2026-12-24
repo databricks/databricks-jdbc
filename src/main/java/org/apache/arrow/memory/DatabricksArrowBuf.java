@@ -460,10 +460,20 @@ public class DatabricksArrowBuf extends ArrowBuf {
           "Not enough space to copy data into destination" + dstIndex);
     }
     if (length != 0) {
-      // Use absolute positioning to avoid affecting buffer state
-      ByteBuffer duplicate = byteBuffer.duplicate();
-      duplicate.position(bufferIndex(index));
-      duplicate.get(dst, dstIndex, length);
+      if (byteBuffer.hasArray()) {
+        // Copy straight from the backing array; avoids allocating a duplicate per call.
+        System.arraycopy(
+            byteBuffer.array(),
+            byteBuffer.arrayOffset() + bufferIndex(index),
+            dst,
+            dstIndex,
+            length);
+      } else {
+        // Use absolute positioning to avoid affecting buffer state
+        ByteBuffer duplicate = byteBuffer.duplicate();
+        duplicate.position(bufferIndex(index));
+        duplicate.get(dst, dstIndex, length);
+      }
     }
   }
 
