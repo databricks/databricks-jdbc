@@ -22,10 +22,16 @@ import com.databricks.jdbc.dbclient.IDatabricksHttpClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.dbclient.impl.sqlexec.DatabricksSdkClient;
 import com.databricks.jdbc.exception.DatabricksSQLException;
+import com.databricks.jdbc.model.client.thrift.generated.TColumnDesc;
 import com.databricks.jdbc.model.client.thrift.generated.TFetchResultsResp;
 import com.databricks.jdbc.model.client.thrift.generated.TGetResultSetMetadataResp;
+import com.databricks.jdbc.model.client.thrift.generated.TPrimitiveTypeEntry;
 import com.databricks.jdbc.model.client.thrift.generated.TRowSet;
 import com.databricks.jdbc.model.client.thrift.generated.TSparkArrowResultLink;
+import com.databricks.jdbc.model.client.thrift.generated.TTableSchema;
+import com.databricks.jdbc.model.client.thrift.generated.TTypeDesc;
+import com.databricks.jdbc.model.client.thrift.generated.TTypeEntry;
+import com.databricks.jdbc.model.client.thrift.generated.TTypeId;
 import com.databricks.jdbc.model.core.ChunkLinkFetchResult;
 import com.databricks.jdbc.model.core.ColumnInfo;
 import com.databricks.jdbc.model.core.ColumnInfoTypeName;
@@ -41,6 +47,13 @@ import java.io.*;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.Float8Vector;
@@ -1279,6 +1292,121 @@ public class ArrowResultTest {
       assertEquals(0, result.getCurrentRow());
       chunk.releaseChunk();
     }
+  }
+
+  @Test
+  public void singleBatchChunkWaitsForProducerBeforeRelease() throws Exception {
+    CountDownLatch gate = new CountDownLatch(1);
+    ArrowResult result =
+        thriftCloudFetchResult(
+            gate,
+            ArrowResultChunkTest.TestArrowStream.of(0, 2),
+            ArrowResultChunkTest.TestArrowStream.of(1000, 2));
+    ArrowResultChunk firstChunk =
+        ((RemoteChunkProvider) result.getChunkProvider()).getChunkByIndex(0L);
+    CompletableFuture<Void> firstChunkReady = firstChunk.getChunkReadyFuture();
+    ExecutorService consumer = Executors.newSingleThreadExecutor();
+    try {
+      assertNextRow(result, 0, 0);
+      assertNextRow(result, 1, 1);
+      assertFalse(firstChunkReady.isDone());
+
+      // Past its only batch, next() waits for chunk 0's producer instead of releasing chunk 0.
+      int waitersBefore = firstChunkReady.getNumberOfDependents();
+      Future<Boolean> next = consumer.submit(result::next);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (!next.isDone() && firstChunkReady.getNumberOfDependents() <= waitersBefore) {
+        assertTrue(System.nanoTime() < deadline, "next() neither returned nor waited");
+        Thread.yield();
+      }
+      assertFalse(next.isDone(), "chunk 0 was left while its stream was still being parsed");
+      gate.countDown();
+      assertTrue(next.get(30, TimeUnit.SECONDS));
+    } finally {
+      gate.countDown();
+      consumer.shutdownNow();
+    }
+    assertEquals(2, result.getCurrentRow());
+    assertEquals(1000, result.getObject(0));
+    assertEquals(ChunkStatus.CHUNK_RELEASED, firstChunk.getStatus());
+    assertEquals(0, firstChunk.rootAllocator.getAllocatedMemory());
+    assertNextRow(result, 3, 1001);
+    assertFalse(result.next());
+    result.close();
+  }
+
+  @Test
+  public void closeWhilePartialReleasesEarlyBatch() throws Exception {
+    CountDownLatch gate = new CountDownLatch(1);
+    ArrowResult result =
+        thriftCloudFetchResult(gate, ArrowResultChunkTest.TestArrowStream.of(0, 3, 3));
+    ArrowResultChunk chunk = ((RemoteChunkProvider) result.getChunkProvider()).getChunkByIndex(0L);
+    try {
+      assertNextRow(result, 0, 0);
+      assertNextRow(result, 1, 1);
+      assertTrue(chunk.isPartial());
+
+      assertDoesNotThrow(result::close);
+    } finally {
+      gate.countDown();
+    }
+    // The blocked download was cancelled by interruption, and the published batch freed.
+    ExecutionException cancelled =
+        assertThrows(
+            ExecutionException.class, () -> chunk.getChunkReadyFuture().get(30, TimeUnit.SECONDS));
+    assertInstanceOf(InterruptedIOException.class, cancelled.getCause());
+    assertEquals(ChunkStatus.CHUNK_RELEASED, chunk.getStatus());
+    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+    assertFalse(result.next());
+  }
+
+  /**
+   * A Thrift CloudFetch result with an INT column over the given chunks, read through {@link
+   * RemoteChunkProvider}. Chunk 0's body stops after its first batch until {@code gate} opens.
+   */
+  private ArrowResult thriftCloudFetchResult(
+      CountDownLatch gate, ArrowResultChunkTest.TestArrowStream... chunks) throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContextFactory.create(JDBC_URL, new Properties());
+    when(session.getConnectionContext()).thenReturn(connectionContext);
+    when(parentStatement.getStatementId()).thenReturn(STATEMENT_ID);
+    List<TSparkArrowResultLink> links = new ArrayList<>();
+    Map<String, CloseableHttpResponse> responses = new HashMap<>();
+    long rowOffset = 0;
+    for (int index = 0; index < chunks.length; index++) {
+      String url = CHUNK_URL_PREFIX + index;
+      links.add(
+          new TSparkArrowResultLink()
+              .setFileLink(url)
+              .setStartRowOffset(rowOffset)
+              .setRowCount(chunks[index].rowCount())
+              .setExpiryTime(Instant.now().plusSeconds(3600).toEpochMilli()));
+      responses.put(
+          url,
+          ArrowResultChunkTest.response(
+              index == 0 ? chunks[index].gatedAfterFirstBatch(gate) : chunks[index].full()));
+      rowOffset += chunks[index].rowCount();
+    }
+    when(mockHttpClient.execute(isA(HttpUriRequest.class), eq(true)))
+        .thenAnswer(
+            invocation ->
+                responses.get(invocation.<HttpUriRequest>getArgument(0).getURI().toString()));
+    TTypeEntry intType = new TTypeEntry();
+    intType.setPrimitiveEntry(new TPrimitiveTypeEntry().setType(TTypeId.INT_TYPE));
+    TTableSchema schema =
+        new TTableSchema()
+            .setColumns(
+                List.of(
+                    new TColumnDesc()
+                        .setColumnName("i")
+                        .setPosition(0)
+                        .setTypeDesc(new TTypeDesc().setTypes(List.of(intType)))));
+    TFetchResultsResp resultsResp =
+        new TFetchResultsResp()
+            .setResults(new TRowSet().setResultLinks(links))
+            .setResultSetMetadata(new TGetResultSetMetadataResp().setSchema(schema))
+            .setHasMoreRows(false);
+    return new ArrowResult(resultsResp, parentStatement, session, mockHttpClient);
   }
 
   private static void assertNextRow(ArrowResult result, long row, int value) throws Exception {

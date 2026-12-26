@@ -16,8 +16,11 @@ public class ArrowResultChunkIterator {
   private final boolean[] timeColumns;
   private final Map<Integer, ComplexDataTypeParser[]> complexParsers = new HashMap<>();
 
-  // total number of record batches in the chunk
-  private final int recordBatchesInChunk;
+  // number of record batches of the chunk that can be read
+  private int recordBatchesInChunk;
+
+  // whether only the chunk's first record batch can be read, until awaitRestOfChunk()
+  private boolean partial;
 
   // index of record batch in chunk
   private int recordBatchCursorInChunk;
@@ -42,6 +45,8 @@ public class ArrowResultChunkIterator {
     for (int index = 0; index < timeColumns.length; index++) {
       timeColumns[index] = DatabricksTypeUtil.isTimeType(metadata.get(index));
     }
+    // Read before the batch count: a chunk that completes in between is then still read to its end.
+    this.partial = resultChunk.isPartial();
     this.recordBatchesInChunk = resultChunk.getRecordBatchCountInChunk();
     // start before first batch
     this.recordBatchCursorInChunk = -1;
@@ -55,7 +60,8 @@ public class ArrowResultChunkIterator {
 
   /**
    * Moves iterator to the next row of the chunk. Returns false if it is at the last row in the
-   * chunk.
+   * chunk, or at the last row of the first batch of a partial chunk: see {@link
+   * #awaitRestOfChunk()}.
    */
   boolean nextRow() {
     if (rowCursorInRecordBatch < lastReadableRowInRecordBatch) {
@@ -65,8 +71,28 @@ public class ArrowResultChunkIterator {
     return nextRowInNextRecordBatch();
   }
 
+  /**
+   * Once {@link #nextRow()} returns false on a partial chunk, waits for the rest of the chunk and
+   * returns true, so that {@link #nextRow()} continues with it. Returns false on a complete chunk.
+   *
+   * @throws DatabricksSQLException if the rest of the chunk fails
+   */
+  boolean awaitRestOfChunk() throws DatabricksSQLException {
+    if (!partial) {
+      return false;
+    }
+    resultChunk.awaitChunkComplete();
+    onChunkComplete();
+    return true;
+  }
+
+  private void onChunkComplete() {
+    partial = false;
+    recordBatchesInChunk = resultChunk.getRecordBatchCountInChunk();
+  }
+
   private boolean nextRowInNextRecordBatch() {
-    if (!hasNextRow()) {
+    if (!hasNextRowInReadableBatches()) {
       return false;
     }
     rowsReadBeforeRecordBatch += rowCursorInRecordBatch + 1;
@@ -86,8 +112,26 @@ public class ArrowResultChunkIterator {
     return true;
   }
 
-  /** Returns whether the next row in the chunk exists. */
+  /**
+   * Returns whether the next row in the chunk exists. At the end of the first batch of a partial
+   * chunk, waits for the rest of the chunk; if that fails, returns true so that the next {@link
+   * #awaitRestOfChunk()} reports the failure instead of the chunk ending early.
+   */
   boolean hasNextRow() {
+    if (hasNextRowInReadableBatches()) {
+      return true;
+    }
+    if (!partial) {
+      return false;
+    }
+    if (!resultChunk.awaitChunkCompleteQuietly()) {
+      return true;
+    }
+    onChunkComplete();
+    return hasNextRowInReadableBatches();
+  }
+
+  private boolean hasNextRowInReadableBatches() {
     if (rowCursorInRecordBatch < lastReadableRowInRecordBatch) return true;
     if (rowsReadBeforeRecordBatch + rowCursorInRecordBatch + 1 >= resultChunk.numRows) {
       return false;

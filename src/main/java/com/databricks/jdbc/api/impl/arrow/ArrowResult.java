@@ -344,7 +344,11 @@ public class ArrowResult implements IExecutionResult {
       return false;
     }
 
-    if (chunkIterator != null && chunkIterator.nextRow()) {
+    // A chunk whose first batch is read early is awaited at the end of that batch, so it is never
+    // released while it is still being parsed.
+    if (chunkIterator != null
+        && (chunkIterator.nextRow()
+            || (chunkIterator.awaitRestOfChunk() && chunkIterator.nextRow()))) {
       currentRowIndex++;
       return true;
     }
@@ -353,7 +357,8 @@ public class ArrowResult implements IExecutionResult {
     // zero-row chunks (e.g. an empty page that still carries next_chunk_index).
     while (chunkProvider.hasNextChunk() && chunkProvider.next()) {
       chunkIterator = chunkProvider.getChunk().getChunkIterator();
-      if (chunkIterator.nextRow()) {
+      if (chunkIterator.nextRow()
+          || (chunkIterator.awaitRestOfChunk() && chunkIterator.nextRow())) {
         currentRowIndex++;
         return true;
       }

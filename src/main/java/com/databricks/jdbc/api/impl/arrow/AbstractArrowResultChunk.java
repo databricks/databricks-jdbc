@@ -9,11 +9,13 @@ import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.log.JdbcLogger;
 import com.databricks.jdbc.log.JdbcLoggerFactory;
 import com.databricks.jdbc.model.core.ExternalLink;
+import com.databricks.jdbc.model.telemetry.enums.DatabricksDriverErrorCode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.ClosedByInterruptException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -51,12 +53,25 @@ public abstract class AbstractArrowResultChunk {
    */
   protected final CompletableFuture<Void> chunkReadyFuture;
 
+  /**
+   * Completes when the chunk's first rows can be read: when {@link #chunkReadyFuture} completes
+   * (with the same outcome), or earlier when {@link #offerFirstBatch} publishes the first record
+   * batch of a chunk whose stream is still being parsed.
+   */
+  private final CompletableFuture<Void> firstRowsReadyFuture;
+
+  /** Whether the next {@link #readArrowData} publishes its first record batch early. */
+  protected boolean publishFirstBatch;
+
+  /** The first record batch published before the chunk completed. Owned by the chunk. */
+  private volatile List<ValueVector> earlyBatch;
+
   protected final ArrowResultChunkStateMachine stateMachine;
-  protected List<List<ValueVector>> recordBatchList;
+  protected volatile List<List<ValueVector>> recordBatchList;
   protected ExternalLink chunkLink;
   protected Instant expiryTime;
   protected String errorMessage;
-  protected List<String> arrowMetadata;
+  protected volatile List<String> arrowMetadata;
   protected int chunkReadyTimeoutSeconds;
 
   static final class ArrowData {
@@ -98,6 +113,16 @@ public abstract class AbstractArrowResultChunk {
     this.statementId = statementId;
     this.rootAllocator = ArrowBufferAllocator.getBufferAllocator();
     this.chunkReadyFuture = new CompletableFuture<>();
+    CompletableFuture<Void> firstRowsReady = new CompletableFuture<>();
+    chunkReadyFuture.whenComplete(
+        (ignored, error) -> {
+          if (error == null) {
+            firstRowsReady.complete(null);
+          } else {
+            firstRowsReady.completeExceptionally(error);
+          }
+        });
+    this.firstRowsReadyFuture = firstRowsReady;
     this.chunkLink = chunkLink;
     this.expiryTime = expiryTime;
     this.stateMachine = new ArrowResultChunkStateMachine(initialStatus, chunkIndex, statementId);
@@ -147,6 +172,9 @@ public abstract class AbstractArrowResultChunk {
       logAllocatorStats("BeforeRelease");
       purgeArrowData(this.recordBatchList);
       rootAllocator.close();
+    } else if (earlyBatch != null) {
+      // The chunk did not complete, so its published first batch is not in a completed list.
+      earlyBatch.forEach(ValueVector::close);
     }
     setStatus(ChunkStatus.CHUNK_RELEASED);
 
@@ -201,7 +229,20 @@ public abstract class AbstractArrowResultChunk {
    * @return number of record batches
    */
   protected int getRecordBatchCountInChunk() {
-    return getStatus() == ChunkStatus.PROCESSING_SUCCEEDED ? recordBatchList.size() : 0;
+    if (getStatus() == ChunkStatus.PROCESSING_SUCCEEDED) {
+      return recordBatchList.size();
+    }
+    // While the chunk is partial only its published first batch can be read.
+    return isPartial() ? 1 : 0;
+  }
+
+  /**
+   * Returns whether only the chunk's first record batch can be read, because the rest of the chunk
+   * has not been parsed successfully (yet). See {@link #awaitChunkComplete()}.
+   */
+  boolean isPartial() {
+    return earlyBatch != null
+        && (!chunkReadyFuture.isDone() || chunkReadyFuture.isCompletedExceptionally());
   }
 
   /**
@@ -271,7 +312,8 @@ public abstract class AbstractArrowResultChunk {
   }
 
   /**
-   * Waits for the chunk to be ready for consumption.
+   * Waits for the chunk's first rows to be ready for consumption. The rest of a {@link #isPartial()
+   * partial} chunk is awaited with {@link #awaitChunkComplete()}.
    *
    * @throws ExecutionException if the chunk download or processing throws an exception
    * @throws InterruptedException if the thread is interrupted while waiting
@@ -280,13 +322,8 @@ public abstract class AbstractArrowResultChunk {
   protected void waitForChunkReady()
       throws ExecutionException, InterruptedException, TimeoutException {
     try {
-      if (chunkReadyTimeoutSeconds <= 0) {
-        // Wait indefinitely when timeout is 0 or negative
-        chunkReadyFuture.get();
-      } else {
-        chunkReadyFuture.get(chunkReadyTimeoutSeconds, TimeUnit.SECONDS);
-      }
-
+      // A failure after the first batch was published still surfaces here.
+      await(chunkReadyFuture.isCompletedExceptionally() ? chunkReadyFuture : firstRowsReadyFuture);
     } catch (InterruptedException e) {
       LOGGER.error(
           e,
@@ -296,6 +333,86 @@ public abstract class AbstractArrowResultChunk {
       Thread.currentThread().interrupt();
       throw e;
     }
+  }
+
+  /**
+   * Waits until the whole chunk is parsed, with the timeout and error mapping of {@link
+   * AbstractRemoteChunkProvider#getChunk()}.
+   *
+   * @throws DatabricksSQLException if the chunk failed, timed out or the wait was interrupted
+   */
+  void awaitChunkComplete() throws DatabricksSQLException {
+    try {
+      await(chunkReadyFuture);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new DatabricksSQLException(
+          "Operation interrupted while waiting for chunk ready",
+          e,
+          DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
+    } catch (ExecutionException | TimeoutException e) {
+      throw new DatabricksSQLException(
+          "Failed to ready chunk", e.getCause(), DatabricksDriverErrorCode.CHUNK_READY_ERROR);
+    }
+  }
+
+  /**
+   * Like {@link #awaitChunkComplete()}, but returns whether the chunk completed successfully
+   * instead of creating (and so reporting) an exception.
+   */
+  boolean awaitChunkCompleteQuietly() {
+    try {
+      await(chunkReadyFuture);
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (ExecutionException | TimeoutException e) {
+      return false;
+    }
+  }
+
+  private void await(CompletableFuture<Void> future)
+      throws ExecutionException, InterruptedException, TimeoutException {
+    if (chunkReadyTimeoutSeconds <= 0) {
+      // Wait indefinitely when timeout is 0 or negative
+      future.get();
+    } else {
+      future.get(chunkReadyTimeoutSeconds, TimeUnit.SECONDS);
+    }
+  }
+
+  /**
+   * Publishes the first record batch of a chunk whose stream is still being parsed, so that its
+   * rows can be read before the rest of the chunk. Once published, the chunk owns the batch: a
+   * failed parse does not free it, and a batch re-read by a retry is closed in favour of it.
+   *
+   * @return whether the chunk took ownership of {@code vectors}; false for an empty batch, which
+   *     keeps the full wait
+   * @throws IOException if a retry re-read a first batch with a different row count
+   */
+  boolean offerFirstBatch(List<ValueVector> vectors, List<String> metadata) throws IOException {
+    int rows = vectors.isEmpty() ? 0 : vectors.get(0).getValueCount();
+    List<ValueVector> published = earlyBatch;
+    if (published != null) {
+      vectors.forEach(ValueVector::close);
+      int publishedRows = published.get(0).getValueCount();
+      if (rows != publishedRows) {
+        throw new IOException(
+            String.format(
+                "First record batch of chunk index [%d] has %d rows on retry, %d were read",
+                chunkIndex, rows, publishedRows));
+      }
+      return true;
+    }
+    if (rows == 0) {
+      return false;
+    }
+    arrowMetadata = metadata;
+    recordBatchList = Collections.singletonList(vectors);
+    earlyBatch = vectors;
+    firstRowsReadyFuture.complete(null);
+    return true;
   }
 
   /**
@@ -321,11 +438,20 @@ public abstract class AbstractArrowResultChunk {
   }
 
   /**
-   * Installs parsed record batches and marks the chunk {@link ChunkStatus#PROCESSING_SUCCEEDED}.
+   * Installs parsed record batches, after the published first batch if any, and marks the chunk
+   * {@link ChunkStatus#PROCESSING_SUCCEEDED}.
    */
   void setArrowData(ArrowData arrowData) {
-    recordBatchList = arrowData.getValueVectors();
+    List<List<ValueVector>> batches = arrowData.getValueVectors();
+    List<ValueVector> published = earlyBatch;
+    if (published != null) {
+      List<List<ValueVector>> allBatches = new ArrayList<>(batches.size() + 1);
+      allBatches.add(published);
+      allBatches.addAll(batches);
+      batches = allBatches;
+    }
     arrowMetadata = arrowData.getMetadata();
+    recordBatchList = batches;
     LOGGER.debug(
         "Data parsed for chunk index {} and statement {}. Row count: {}",
         chunkIndex,
@@ -368,9 +494,15 @@ public abstract class AbstractArrowResultChunk {
             chunkIndex);
       }
 
+      boolean offerBatch = publishFirstBatch;
       while (arrowStreamReader.loadNextBatch()) {
         rowCount += vectorSchemaRoot.getRowCount();
-        recordBatchList.add(getVectorsFromSchemaRoot(vectorSchemaRoot, rootAllocator));
+        List<ValueVector> vectors = getVectorsFromSchemaRoot(vectorSchemaRoot, rootAllocator);
+        // A published first batch is owned by the chunk, so the purges below never free it.
+        if (!offerBatch || !offerFirstBatch(vectors, metadata)) {
+          recordBatchList.add(vectors);
+        }
+        offerBatch = false;
         vectorSchemaRoot.clear();
       }
     } catch (ClosedByInterruptException e) {
