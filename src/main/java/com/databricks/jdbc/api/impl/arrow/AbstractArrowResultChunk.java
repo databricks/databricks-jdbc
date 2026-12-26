@@ -360,7 +360,7 @@ public abstract class AbstractArrowResultChunk {
   }
 
   /**
-   * Waits until the whole chunk is parsed, with the timeout and error mapping of {@link
+   * Waits until the whole chunk is parsed, with the timeout and error codes of {@link
    * AbstractRemoteChunkProvider#getChunk()}.
    *
    * @throws DatabricksSQLException if the chunk failed, timed out or the wait was interrupted
@@ -374,9 +374,18 @@ public abstract class AbstractArrowResultChunk {
           "Operation interrupted while waiting for chunk ready",
           e,
           DatabricksDriverErrorCode.THREAD_INTERRUPTED_ERROR);
-    } catch (ExecutionException | TimeoutException e) {
+    } catch (ExecutionException e) {
       throw new DatabricksSQLException(
           "Failed to ready chunk", e.getCause(), DatabricksDriverErrorCode.CHUNK_READY_ERROR);
+    } catch (TimeoutException e) {
+      throw new DatabricksSQLException(
+          "Timeout waiting for chunk "
+              + chunkIndex
+              + " (timeout: "
+              + chunkReadyTimeoutSeconds
+              + "s)",
+          e,
+          DatabricksDriverErrorCode.CHUNK_READY_ERROR);
     }
   }
 

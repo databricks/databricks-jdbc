@@ -537,6 +537,8 @@ public class ArrowResultChunkTest {
       completer.join();
     }
     assertEquals(DatabricksDriverErrorCode.CHUNK_READY_ERROR.name(), error.getSQLState());
+    assertEquals("Timeout waiting for chunk 0 (timeout: 1s)", error.getMessage());
+    assertInstanceOf(TimeoutException.class, error.getCause());
     assertFalse(rest.isDone(), "the timed-out wait must not block for a fresh timeout");
     assertTrue(chunk.releaseChunk());
     assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
