@@ -144,22 +144,17 @@ class ArrowResultChunkIteratorTest {
         expectedNext = expected.nextRow();
       } catch (IndexOutOfBoundsException e) {
         // The previous algorithm runs past trailing empty batches when the chunk claims more rows.
-        assertThrows(IndexOutOfBoundsException.class, () -> next(actual), ctx);
+        assertThrows(IndexOutOfBoundsException.class, actual::nextRowAwaitingChunk, ctx);
         return;
       }
-      assertEquals(expectedNext, next(actual), ctx + " step " + step);
+      assertEquals(expectedNext, actual.nextRowAwaitingChunk(), ctx + " step " + step);
       if (expectedNext) {
         assertEquals(expected.currentValue(), valueAt(actual), ctx + " step " + step);
       }
       assertEquals(expected.hasNextRow(), actual.hasNextRow(), ctx + " step " + step);
     }
     assertFalse(actual.hasNextRow(), ctx);
-    assertFalse(next(actual), ctx);
-  }
-
-  /** Moves to the next row of the chunk as {@link ArrowResult#next()} does. */
-  private static boolean next(ArrowResultChunkIterator iterator) throws Exception {
-    return iterator.nextRow() || (iterator.awaitRestOfChunk() && iterator.nextRow());
+    assertFalse(actual.nextRowAwaitingChunk(), ctx);
   }
 
   /** One INT column; row r of batch b holds {@code b * 1000 + r}. */

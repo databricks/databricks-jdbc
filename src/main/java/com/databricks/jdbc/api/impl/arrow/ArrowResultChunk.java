@@ -98,11 +98,10 @@ public class ArrowResultChunk extends AbstractArrowResultChunk {
               this.chunkIndex, StatementId.loggableStatementId(this.statementId));
       CountingInputStream counted = new CountingInputStream(response.getEntity().getContent());
       InputStream body = DecompressionUtil.decompressToInputStream(counted, compressionCodec, ctx);
-      // The first record batch is readable as soon as it is parsed; see offerFirstBatch.
-      publishFirstBatch = true;
       // Arrow's interruptible channel closes its source on the interrupting thread (e.g. the one
       // closing the result set), which would drain the live body there. Only this thread closes it.
-      ArrowData arrowData = readArrowData(CloseShieldInputStream.wrap(body));
+      // The first record batch is readable as soon as it is parsed; see offerFirstBatch.
+      ArrowData arrowData = readArrowData(CloseShieldInputStream.wrap(body), true);
       if (Thread.currentThread().isInterrupted()) {
         // An interrupted Arrow read returns early without batches; never report it as complete.
         purgeArrowData(arrowData.getValueVectors());

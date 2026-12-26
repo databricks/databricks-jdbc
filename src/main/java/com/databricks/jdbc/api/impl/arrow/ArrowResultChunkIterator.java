@@ -19,7 +19,7 @@ public class ArrowResultChunkIterator {
   // number of record batches of the chunk that can be read
   private int recordBatchesInChunk;
 
-  // whether only the chunk's first record batch can be read, until awaitRestOfChunk()
+  // whether only the chunk's first record batch can be read, until the rest of the chunk is awaited
   private boolean partial;
 
   // index of record batch in chunk
@@ -61,7 +61,7 @@ public class ArrowResultChunkIterator {
   /**
    * Moves iterator to the next row of the chunk. Returns false if it is at the last row in the
    * chunk, or at the last row of the first batch of a partial chunk: see {@link
-   * #awaitRestOfChunk()}.
+   * #nextRowAwaitingChunk()}.
    */
   boolean nextRow() {
     if (rowCursorInRecordBatch < lastReadableRowInRecordBatch) {
@@ -72,12 +72,21 @@ public class ArrowResultChunkIterator {
   }
 
   /**
-   * Once {@link #nextRow()} returns false on a partial chunk, waits for the rest of the chunk and
-   * returns true, so that {@link #nextRow()} continues with it. Returns false on a complete chunk.
+   * Like {@link #nextRow()}, but at the end of the first batch of a partial chunk waits for the
+   * rest of the chunk and continues with it, so that the chunk is never left while it is still
+   * being parsed. Returns false only at the last row in the chunk.
    *
    * @throws DatabricksSQLException if the rest of the chunk fails
    */
-  boolean awaitRestOfChunk() throws DatabricksSQLException {
+  boolean nextRowAwaitingChunk() throws DatabricksSQLException {
+    return nextRow() || (awaitRestOfChunk() && nextRow());
+  }
+
+  /**
+   * Once {@link #nextRow()} returns false on a partial chunk, waits for the rest of the chunk and
+   * returns true, so that {@link #nextRow()} continues with it. Returns false on a complete chunk.
+   */
+  private boolean awaitRestOfChunk() throws DatabricksSQLException {
     if (!partial) {
       return false;
     }
@@ -115,7 +124,7 @@ public class ArrowResultChunkIterator {
   /**
    * Returns whether the next row in the chunk exists. At the end of the first batch of a partial
    * chunk, waits for the rest of the chunk; if that fails, returns true so that the next {@link
-   * #awaitRestOfChunk()} reports the failure instead of the chunk ending early.
+   * #nextRowAwaitingChunk()} reports the failure instead of the chunk ending early.
    */
   boolean hasNextRow() {
     if (hasNextRowInReadableBatches()) {

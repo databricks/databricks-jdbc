@@ -60,11 +60,20 @@ public abstract class AbstractArrowResultChunk {
    */
   private final CompletableFuture<Void> firstRowsReadyFuture;
 
-  /** Whether the next {@link #readArrowData} publishes its first record batch early. */
-  protected boolean publishFirstBatch;
+  /**
+   * Guards the ownership of {@link #earlyBatch} between the producer publishing or installing
+   * batches and the consumer releasing the chunk, so that every batch is freed exactly once.
+   */
+  private final Object earlyBatchLock = new Object();
 
   /** The first record batch published before the chunk completed. Owned by the chunk. */
   private volatile List<ValueVector> earlyBatch;
+
+  /** Row count of the published first batch, or 0; guarded by {@link #earlyBatchLock}. */
+  private int earlyBatchRows;
+
+  /** Whether {@link #releaseChunk()} ran; guarded by {@link #earlyBatchLock}. */
+  private boolean released;
 
   protected final ArrowResultChunkStateMachine stateMachine;
   protected volatile List<List<ValueVector>> recordBatchList;
@@ -164,17 +173,26 @@ public abstract class AbstractArrowResultChunk {
    * @return true if chunk was released, false if it was already released
    */
   public boolean releaseChunk() {
-    if (getStatus() == ChunkStatus.CHUNK_RELEASED) {
-      return false;
+    boolean succeeded;
+    List<ValueVector> unfinishedBatch;
+    synchronized (earlyBatchLock) {
+      if (released) {
+        return false;
+      }
+      // From here on, batches the producer publishes or installs are freed by the producer.
+      released = true;
+      succeeded = getStatus() == ChunkStatus.PROCESSING_SUCCEEDED;
+      unfinishedBatch = earlyBatch;
+      earlyBatch = null;
     }
 
-    if (getStatus() == ChunkStatus.PROCESSING_SUCCEEDED) {
+    if (succeeded) {
       logAllocatorStats("BeforeRelease");
       purgeArrowData(this.recordBatchList);
       rootAllocator.close();
-    } else if (earlyBatch != null) {
+    } else if (unfinishedBatch != null) {
       // The chunk did not complete, so its published first batch is not in a completed list.
-      earlyBatch.forEach(ValueVector::close);
+      unfinishedBatch.forEach(ValueVector::close);
     }
     setStatus(ChunkStatus.CHUNK_RELEASED);
 
@@ -385,7 +403,8 @@ public abstract class AbstractArrowResultChunk {
   /**
    * Publishes the first record batch of a chunk whose stream is still being parsed, so that its
    * rows can be read before the rest of the chunk. Once published, the chunk owns the batch: a
-   * failed parse does not free it, and a batch re-read by a retry is closed in favour of it.
+   * failed parse does not free it, and a batch re-read by a retry, or offered after the chunk was
+   * released, is closed instead.
    *
    * @return whether the chunk took ownership of {@code vectors}; false for an empty batch, which
    *     keeps the full wait
@@ -393,24 +412,29 @@ public abstract class AbstractArrowResultChunk {
    */
   boolean offerFirstBatch(List<ValueVector> vectors, List<String> metadata) throws IOException {
     int rows = vectors.isEmpty() ? 0 : vectors.get(0).getValueCount();
-    List<ValueVector> published = earlyBatch;
-    if (published != null) {
-      vectors.forEach(ValueVector::close);
-      int publishedRows = published.get(0).getValueCount();
-      if (rows != publishedRows) {
-        throw new IOException(
-            String.format(
-                "First record batch of chunk index [%d] has %d rows on retry, %d were read",
-                chunkIndex, rows, publishedRows));
+    synchronized (earlyBatchLock) {
+      if (released) {
+        vectors.forEach(ValueVector::close);
+        return true;
       }
-      return true;
+      if (earlyBatchRows > 0) {
+        vectors.forEach(ValueVector::close);
+        if (rows != earlyBatchRows) {
+          throw new IOException(
+              String.format(
+                  "First record batch of chunk index [%d] has %d rows on retry, %d were read",
+                  chunkIndex, rows, earlyBatchRows));
+        }
+        return true;
+      }
+      if (rows == 0) {
+        return false;
+      }
+      arrowMetadata = metadata;
+      recordBatchList = Collections.singletonList(vectors);
+      earlyBatch = vectors;
+      earlyBatchRows = rows;
     }
-    if (rows == 0) {
-      return false;
-    }
-    arrowMetadata = metadata;
-    recordBatchList = Collections.singletonList(vectors);
-    earlyBatch = vectors;
     firstRowsReadyFuture.complete(null);
     return true;
   }
@@ -430,34 +454,51 @@ public abstract class AbstractArrowResultChunk {
 
   /** Parses an Arrow IPC stream into record batches without changing the chunk status. */
   ArrowData readArrowData(InputStream inputStream) throws IOException {
+    return readArrowData(inputStream, false);
+  }
+
+  /**
+   * Parses an Arrow IPC stream into record batches without changing the chunk status.
+   *
+   * @param publishFirstBatch whether the first record batch is offered to readers as soon as it is
+   *     parsed; see {@link #offerFirstBatch}
+   */
+  ArrowData readArrowData(InputStream inputStream, boolean publishFirstBatch) throws IOException {
     LOGGER.debug(
         "Parsing data for chunk index {} and statement {}",
         chunkIndex,
         StatementId.loggableStatementId(statementId));
-    return getRecordBatchList(inputStream, rootAllocator, statementId, chunkIndex);
+    return getRecordBatchList(
+        inputStream, rootAllocator, statementId, chunkIndex, publishFirstBatch);
   }
 
   /**
    * Installs parsed record batches, after the published first batch if any, and marks the chunk
-   * {@link ChunkStatus#PROCESSING_SUCCEEDED}.
+   * {@link ChunkStatus#PROCESSING_SUCCEEDED}. Frees them instead if the chunk was released.
    */
   void setArrowData(ArrowData arrowData) {
     List<List<ValueVector>> batches = arrowData.getValueVectors();
-    List<ValueVector> published = earlyBatch;
-    if (published != null) {
-      List<List<ValueVector>> allBatches = new ArrayList<>(batches.size() + 1);
-      allBatches.add(published);
-      allBatches.addAll(batches);
-      batches = allBatches;
+    synchronized (earlyBatchLock) {
+      if (released) {
+        purgeArrowData(batches);
+        return;
+      }
+      List<ValueVector> published = earlyBatch;
+      if (published != null) {
+        List<List<ValueVector>> allBatches = new ArrayList<>(batches.size() + 1);
+        allBatches.add(published);
+        allBatches.addAll(batches);
+        batches = allBatches;
+      }
+      arrowMetadata = arrowData.getMetadata();
+      recordBatchList = batches;
+      LOGGER.debug(
+          "Data parsed for chunk index {} and statement {}. Row count: {}",
+          chunkIndex,
+          StatementId.loggableStatementId(statementId),
+          arrowData.getRowCount());
+      setStatus(ChunkStatus.PROCESSING_SUCCEEDED);
     }
-    arrowMetadata = arrowData.getMetadata();
-    recordBatchList = batches;
-    LOGGER.debug(
-        "Data parsed for chunk index {} and statement {}. Row count: {}",
-        chunkIndex,
-        StatementId.loggableStatementId(statementId),
-        arrowData.getRowCount());
-    setStatus(ChunkStatus.PROCESSING_SUCCEEDED);
   }
 
   protected List<String> getArrowMetadata() {
@@ -472,7 +513,8 @@ public abstract class AbstractArrowResultChunk {
       InputStream inputStream,
       BufferAllocator rootAllocator,
       StatementId statementId,
-      long chunkIndex)
+      long chunkIndex,
+      boolean publishFirstBatch)
       throws IOException {
     List<List<ValueVector>> recordBatchList = new ArrayList<>();
     List<String> metadata = new ArrayList<>();

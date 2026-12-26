@@ -47,6 +47,7 @@ import java.io.*;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -74,6 +75,9 @@ import org.apache.http.client.methods.HttpUriRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -1294,40 +1298,49 @@ public class ArrowResultTest {
     }
   }
 
-  @Test
-  public void singleBatchChunkWaitsForProducerBeforeRelease() throws Exception {
+  @ParameterizedTest(name = "streamingChunkProvider={0}, hasNextAtBoundary={1}")
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  public void singleBatchChunkWaitsForProducerBeforeRelease(
+      boolean streamingChunkProvider, boolean hasNextAtBoundary) throws Exception {
     CountDownLatch gate = new CountDownLatch(1);
     ArrowResult result =
         thriftCloudFetchResult(
+            streamingChunkProvider,
             gate,
             ArrowResultChunkTest.TestArrowStream.of(0, 2),
             ArrowResultChunkTest.TestArrowStream.of(1000, 2));
-    ArrowResultChunk firstChunk =
-        ((RemoteChunkProvider) result.getChunkProvider()).getChunkByIndex(0L);
-    CompletableFuture<Void> firstChunkReady = firstChunk.getChunkReadyFuture();
+    AbstractArrowResultChunk firstChunk;
     ExecutorService consumer = Executors.newSingleThreadExecutor();
     try {
       assertNextRow(result, 0, 0);
+      firstChunk = result.getChunkProvider().getChunk();
       assertNextRow(result, 1, 1);
+      CompletableFuture<Void> firstChunkReady = firstChunk.getChunkReadyFuture();
       assertFalse(firstChunkReady.isDone());
 
-      // Past its only batch, next() waits for chunk 0's producer instead of releasing chunk 0.
+      // Past its only batch, next() and hasNext() wait for chunk 0's producer instead of leaving
+      // (and so releasing) chunk 0.
       int waitersBefore = firstChunkReady.getNumberOfDependents();
-      Future<Boolean> next = consumer.submit(result::next);
+      Callable<Boolean> boundaryCall = hasNextAtBoundary ? result::hasNext : result::next;
+      Future<Boolean> boundary = consumer.submit(boundaryCall);
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-      while (!next.isDone() && firstChunkReady.getNumberOfDependents() <= waitersBefore) {
-        assertTrue(System.nanoTime() < deadline, "next() neither returned nor waited");
+      while (!boundary.isDone() && firstChunkReady.getNumberOfDependents() <= waitersBefore) {
+        assertTrue(System.nanoTime() < deadline, "the call neither returned nor waited");
         Thread.yield();
       }
-      assertFalse(next.isDone(), "chunk 0 was left while its stream was still being parsed");
+      assertFalse(boundary.isDone(), "chunk 0 was left while its stream was still being parsed");
       gate.countDown();
-      assertTrue(next.get(30, TimeUnit.SECONDS));
+      assertTrue(boundary.get(30, TimeUnit.SECONDS));
     } finally {
       gate.countDown();
       consumer.shutdownNow();
     }
-    assertEquals(2, result.getCurrentRow());
-    assertEquals(1000, result.getObject(0));
+    if (hasNextAtBoundary) {
+      assertNextRow(result, 2, 1000);
+    } else {
+      assertEquals(2, result.getCurrentRow());
+      assertEquals(1000, result.getObject(0));
+    }
     assertEquals(ChunkStatus.CHUNK_RELEASED, firstChunk.getStatus());
     assertEquals(0, firstChunk.rootAllocator.getAllocatedMemory());
     assertNextRow(result, 3, 1001);
@@ -1335,14 +1348,17 @@ public class ArrowResultTest {
     result.close();
   }
 
-  @Test
-  public void closeWhilePartialReleasesEarlyBatch() throws Exception {
+  @ParameterizedTest(name = "streamingChunkProvider={0}")
+  @ValueSource(booleans = {false, true})
+  public void closeWhilePartialReleasesEarlyBatch(boolean streamingChunkProvider) throws Exception {
     CountDownLatch gate = new CountDownLatch(1);
     ArrowResult result =
-        thriftCloudFetchResult(gate, ArrowResultChunkTest.TestArrowStream.of(0, 3, 3));
-    ArrowResultChunk chunk = ((RemoteChunkProvider) result.getChunkProvider()).getChunkByIndex(0L);
+        thriftCloudFetchResult(
+            streamingChunkProvider, gate, ArrowResultChunkTest.TestArrowStream.of(0, 3, 3));
+    AbstractArrowResultChunk chunk;
     try {
       assertNextRow(result, 0, 0);
+      chunk = result.getChunkProvider().getChunk();
       assertNextRow(result, 1, 1);
       assertTrue(chunk.isPartial());
 
@@ -1362,12 +1378,20 @@ public class ArrowResultTest {
 
   /**
    * A Thrift CloudFetch result with an INT column over the given chunks, read through {@link
-   * RemoteChunkProvider}. Chunk 0's body stops after its first batch until {@code gate} opens.
+   * RemoteChunkProvider}, or {@link StreamingChunkProvider} if {@code streamingChunkProvider}.
+   * Chunk 0's body stops after its first batch until {@code gate} opens.
    */
   private ArrowResult thriftCloudFetchResult(
-      CountDownLatch gate, ArrowResultChunkTest.TestArrowStream... chunks) throws Exception {
+      boolean streamingChunkProvider,
+      CountDownLatch gate,
+      ArrowResultChunkTest.TestArrowStream... chunks)
+      throws Exception {
+    Properties properties = new Properties();
+    if (streamingChunkProvider) {
+      properties.setProperty("EnableStreamingChunkProvider", "1");
+    }
     IDatabricksConnectionContext connectionContext =
-        DatabricksConnectionContextFactory.create(JDBC_URL, new Properties());
+        DatabricksConnectionContextFactory.create(JDBC_URL, properties);
     when(session.getConnectionContext()).thenReturn(connectionContext);
     when(parentStatement.getStatementId()).thenReturn(STATEMENT_ID);
     List<TSparkArrowResultLink> links = new ArrayList<>();
@@ -1406,7 +1430,11 @@ public class ArrowResultTest {
             .setResults(new TRowSet().setResultLinks(links))
             .setResultSetMetadata(new TGetResultSetMetadataResp().setSchema(schema))
             .setHasMoreRows(false);
-    return new ArrowResult(resultsResp, parentStatement, session, mockHttpClient);
+    ArrowResult result = new ArrowResult(resultsResp, parentStatement, session, mockHttpClient);
+    assertEquals(
+        streamingChunkProvider ? StreamingChunkProvider.class : RemoteChunkProvider.class,
+        result.getChunkProvider().getClass());
+    return result;
   }
 
   private static void assertNextRow(ArrowResult result, long row, int value) throws Exception {

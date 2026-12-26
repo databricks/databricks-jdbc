@@ -361,14 +361,12 @@ public class ArrowResultChunkTest {
       chunk.waitForChunkReady();
       assertFalse(chunk.getChunkReadyFuture().isDone());
       ArrowResultChunkIterator iterator = chunk.getChunkIterator();
-      List<List<Object>> rows = readRows(iterator);
+      List<List<Object>> rows = readRows(iterator, false);
       assertEquals(stream.rows(0, 3), rows);
       assertFalse(chunk.getChunkReadyFuture().isDone(), "rows must be read before the stream ends");
 
       gate.countDown();
-      assertTrue(iterator.awaitRestOfChunk());
-      rows.addAll(readRows(iterator));
-      assertFalse(iterator.awaitRestOfChunk());
+      rows.addAll(readRows(iterator, true));
       assertEquals(stream.rows(0, 9), rows);
       download.get();
     } finally {
@@ -390,7 +388,7 @@ public class ArrowResultChunkTest {
     assertThrows(DatabricksParsingException.class, () -> download(chunk, httpClient));
     chunk.waitForChunkReady();
     ArrowResultChunkIterator iterator = chunk.getChunkIterator();
-    List<List<Object>> rows = readRows(iterator);
+    List<List<Object>> rows = readRows(iterator, false);
     List<ValueVector> batchRead = chunk.getRecordBatchList().get(0);
 
     // Attempt 2, retried as ChunkDownloadTask does, reads the whole stream again.
@@ -398,8 +396,7 @@ public class ArrowResultChunkTest {
     download(chunk, httpClient);
     chunk.getChunkReadyFuture().complete(null);
 
-    assertTrue(iterator.awaitRestOfChunk());
-    rows.addAll(readRows(iterator));
+    rows.addAll(readRows(iterator, true));
     assertEquals(stream.rows(0, 9), rows);
     assertEquals(3, chunk.getRecordBatchCountInChunk());
     assertSame(batchRead, chunk.getRecordBatchList().get(0));
@@ -419,7 +416,7 @@ public class ArrowResultChunkTest {
     assertThrows(DatabricksParsingException.class, () -> download(chunk, httpClient));
     chunk.waitForChunkReady();
     ArrowResultChunkIterator iterator = chunk.getChunkIterator();
-    List<List<Object>> rows = readRows(iterator);
+    List<List<Object>> rows = readRows(iterator, false);
 
     chunk.setStatus(ChunkStatus.DOWNLOAD_RETRY);
     DatabricksParsingException retryFailure =
@@ -429,7 +426,8 @@ public class ArrowResultChunkTest {
     // As ChunkDownloadTask does once its retries are exhausted.
     chunk.getChunkReadyFuture().completeExceptionally(retryFailure);
 
-    DatabricksSQLException error = assertThrows(DatabricksSQLException.class, () -> next(iterator));
+    DatabricksSQLException error =
+        assertThrows(DatabricksSQLException.class, iterator::nextRowAwaitingChunk);
     assertEquals(DatabricksDriverErrorCode.CHUNK_READY_ERROR.name(), error.getSQLState());
     assertSame(retryFailure, error.getCause());
     assertEquals(stream.rows(0, 3), rows);
@@ -449,7 +447,7 @@ public class ArrowResultChunkTest {
     assertThrows(DatabricksParsingException.class, () -> download(chunk, httpClient));
     chunk.waitForChunkReady();
     ArrowResultChunkIterator iterator = chunk.getChunkIterator();
-    List<List<Object>> rows = readRows(iterator);
+    List<List<Object>> rows = readRows(iterator, false);
     // The retry re-reads the first batch, drops it, and fails at the same point.
     chunk.setStatus(ChunkStatus.DOWNLOAD_RETRY);
     DatabricksParsingException lastFailure =
@@ -457,7 +455,8 @@ public class ArrowResultChunkTest {
     chunk.getChunkReadyFuture().completeExceptionally(lastFailure);
 
     assertTrue(iterator.hasNextRow(), "the chunk must not end silently after its first batch");
-    DatabricksSQLException error = assertThrows(DatabricksSQLException.class, () -> next(iterator));
+    DatabricksSQLException error =
+        assertThrows(DatabricksSQLException.class, iterator::nextRowAwaitingChunk);
     assertEquals(DatabricksDriverErrorCode.CHUNK_READY_ERROR.name(), error.getSQLState());
     assertEquals(stream.rows(0, 3), rows);
     // A later wait reports the failure although the first rows were published.
@@ -488,15 +487,52 @@ public class ArrowResultChunkTest {
       gate.countDown();
       download.get();
       chunk.waitForChunkReady();
-      ArrowResultChunkIterator iterator = chunk.getChunkIterator();
-      assertEquals(stream.rows(0, 5), readRows(iterator));
-      assertFalse(iterator.awaitRestOfChunk());
+      // Read without awaiting: the iterator sees the whole chunk.
+      assertEquals(stream.rows(0, 5), readRows(chunk.getChunkIterator(), false));
       assertEquals(3, chunk.getRecordBatchCountInChunk());
     } finally {
       gate.countDown();
       producer.shutdownNow();
     }
     assertTrue(chunk.releaseChunk());
+    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+  }
+
+  @Test
+  public void releaseBeforeFirstBatchFreesLatePublish() throws Exception {
+    TestArrowStream stream = TestArrowStream.of(0, 3, 4, 2);
+    ArrowResultChunk chunk = cloudFetchChunk(stream.rowCount(), 30);
+    AbstractArrowResultChunk.ArrowData parsed = chunk.readArrowData(stream.full());
+    List<ValueVector> firstBatch = parsed.getValueVectors().remove(0);
+
+    // The result set is closed before the producer, still parsing, publishes its first batch.
+    assertTrue(chunk.releaseChunk());
+    assertTrue(chunk.offerFirstBatch(firstBatch, parsed.getMetadata()));
+    chunk.setArrowData(parsed);
+
+    assertFalse(chunk.isPartial());
+    assertEquals(0, chunk.getRecordBatchCountInChunk());
+    assertEquals(ChunkStatus.CHUNK_RELEASED, chunk.getStatus());
+    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+  }
+
+  @Test
+  public void retryAfterReleaseDoesNotReadFreedBatch() throws Exception {
+    TestArrowStream stream = TestArrowStream.of(0, 3, 4, 2);
+    ArrowResultChunk chunk = cloudFetchChunk(stream.rowCount(), 30);
+    AbstractArrowResultChunk.ArrowData attempt = chunk.readArrowData(stream.full());
+    assertTrue(chunk.offerFirstBatch(attempt.getValueVectors().remove(0), attempt.getMetadata()));
+    chunk.purgeArrowData(attempt.getValueVectors()); // as a failed attempt purges its own batches
+
+    assertTrue(chunk.releaseChunk());
+    assertFalse(chunk.isPartial());
+    assertEquals(0, chunk.getRecordBatchCountInChunk());
+
+    // A retry still running after the release re-reads a first batch of the same size.
+    AbstractArrowResultChunk.ArrowData retry = chunk.readArrowData(stream.full());
+    assertDoesNotThrow(
+        () -> chunk.offerFirstBatch(retry.getValueVectors().remove(0), retry.getMetadata()));
+    chunk.setArrowData(retry);
     assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
   }
 
@@ -528,16 +564,14 @@ public class ArrowResultChunkTest {
     return manager;
   }
 
-  /** Moves to the next row of the chunk as {@link ArrowResult#next()} does. */
-  private static boolean next(ArrowResultChunkIterator iterator) throws DatabricksSQLException {
-    return iterator.nextRow() || (iterator.awaitRestOfChunk() && iterator.nextRow());
-  }
-
-  /** Reads the rows up to the end of the chunk, or of the first batch of a partial chunk. */
-  private static List<List<Object>> readRows(ArrowResultChunkIterator iterator)
-      throws DatabricksSQLException {
+  /**
+   * Reads the rows up to the end of the chunk. Without {@code awaitRestOfChunk}, reading a partial
+   * chunk stops at the end of its first batch.
+   */
+  private static List<List<Object>> readRows(
+      ArrowResultChunkIterator iterator, boolean awaitRestOfChunk) throws DatabricksSQLException {
     List<List<Object>> rows = new ArrayList<>();
-    while (iterator.nextRow()) {
+    while (awaitRestOfChunk ? iterator.nextRowAwaitingChunk() : iterator.nextRow()) {
       rows.add(
           Arrays.asList(
               iterator.getColumnObjectAtCurrentRow(
