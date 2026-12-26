@@ -38,6 +38,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -45,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.*;
@@ -494,6 +496,48 @@ public class ArrowResultChunkTest {
       gate.countDown();
       producer.shutdownNow();
     }
+    assertTrue(chunk.releaseChunk());
+    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+  }
+
+  @Test
+  public void waitsForPartialChunkShareOneTimeout() throws Exception {
+    TestArrowStream stream = TestArrowStream.of(0, 3, 4, 2);
+    ArrowResultChunk chunk = cloudFetchChunk(stream.rowCount(), 1);
+    AbstractArrowResultChunk.ArrowData parsed = chunk.readArrowData(stream.full());
+    // The first batch is published and the rest of the chunk never arrives.
+    assertTrue(chunk.offerFirstBatch(parsed.getValueVectors().remove(0), parsed.getMetadata()));
+    chunk.purgeArrowData(parsed.getValueVectors());
+    chunk.waitForChunkReady(); // starts the 1 s chunk-ready timeout
+    ArrowResultChunkIterator iterator = chunk.getChunkIterator();
+    assertEquals(stream.rows(0, 3), readRows(iterator, false));
+    assertTrue(iterator.hasNextRow()); // waits out the timeout without reporting it
+
+    // Completes the chunk once anyone blocks on it: only a fresh timeout would let the wait block.
+    CompletableFuture<Void> rest = chunk.getChunkReadyFuture();
+    int dependents = rest.getNumberOfDependents();
+    AtomicBoolean stop = new AtomicBoolean();
+    Thread completer =
+        new Thread(
+            () -> {
+              while (!stop.get()) {
+                if (rest.getNumberOfDependents() > dependents) {
+                  rest.complete(null);
+                  return;
+                }
+                Thread.onSpinWait();
+              }
+            });
+    completer.start();
+    DatabricksSQLException error;
+    try {
+      error = assertThrows(DatabricksSQLException.class, iterator::nextRowAwaitingChunk);
+    } finally {
+      stop.set(true);
+      completer.join();
+    }
+    assertEquals(DatabricksDriverErrorCode.CHUNK_READY_ERROR.name(), error.getSQLState());
+    assertFalse(rest.isDone(), "the timed-out wait must not block for a fresh timeout");
     assertTrue(chunk.releaseChunk());
     assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
   }

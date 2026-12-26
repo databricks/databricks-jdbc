@@ -75,6 +75,12 @@ public abstract class AbstractArrowResultChunk {
   /** Whether {@link #releaseChunk()} ran; guarded by {@link #earlyBatchLock}. */
   private boolean released;
 
+  /** End of the timeout that all waits for this chunk share; see {@link #await}. */
+  private long waitDeadlineNanos;
+
+  /** Whether the first wait set {@link #waitDeadlineNanos}, which this write publishes. */
+  private volatile boolean waitDeadlineSet;
+
   protected final ArrowResultChunkStateMachine stateMachine;
   protected volatile List<List<ValueVector>> recordBatchList;
   protected ExternalLink chunkLink;
@@ -390,13 +396,24 @@ public abstract class AbstractArrowResultChunk {
     }
   }
 
+  /**
+   * Waits for {@code future} within what is left of the chunk's timeout, which starts with the
+   * first wait for the chunk: a chunk whose rows are read in parts is then waited for no longer in
+   * total than a chunk read whole.
+   */
   private void await(CompletableFuture<Void> future)
       throws ExecutionException, InterruptedException, TimeoutException {
     if (chunkReadyTimeoutSeconds <= 0) {
       // Wait indefinitely when timeout is 0 or negative
       future.get();
     } else {
-      future.get(chunkReadyTimeoutSeconds, TimeUnit.SECONDS);
+      long now = System.nanoTime();
+      if (!waitDeadlineSet) {
+        waitDeadlineNanos = now + TimeUnit.SECONDS.toNanos(chunkReadyTimeoutSeconds);
+        waitDeadlineSet = true;
+      }
+      // Once the deadline has passed this times out at once, unless the future is done.
+      future.get(waitDeadlineNanos - now, TimeUnit.NANOSECONDS);
     }
   }
 
