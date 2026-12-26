@@ -243,7 +243,7 @@ public class StreamingChunkDownloadTaskTest {
     // Mock Arrow parsing; status transitions still run for real
     doReturn(new AbstractArrowResultChunk.ArrowData(new ArrayList<>(), Collections.emptyList(), 0L))
         .when(spiedChunk)
-        .readArrowData(any(InputStream.class));
+        .readArrowData(any(InputStream.class), eq(true));
 
     // Mock HTTP client to fail twice, then succeed
     CloseableHttpResponse mockResponse = mock(CloseableHttpResponse.class);

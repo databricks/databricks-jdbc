@@ -175,7 +175,7 @@ public class ChunkDownloadTaskTest {
     // Mock Arrow parsing; status transitions still run for real
     doReturn(new AbstractArrowResultChunk.ArrowData(new ArrayList<>(), Collections.emptyList(), 0L))
         .when(spiedChunk)
-        .readArrowData(any(InputStream.class));
+        .readArrowData(any(InputStream.class), eq(true));
 
     // Create a valid Arrow stream for successful response
     byte[] validArrowData = createValidArrowStreamData();
@@ -227,7 +227,7 @@ public class ChunkDownloadTaskTest {
     assertDoesNotThrow(() -> chunkFuture.get());
 
     // Verify Arrow parsing ran once (on successful download)
-    verify(spiedChunk, times(1)).readArrowData(any(InputStream.class));
+    verify(spiedChunk, times(1)).readArrowData(any(InputStream.class), eq(true));
   }
 
   private BaseChunkInfo createMockBaseChunkInfo(long chunkIndex, long rowCount, long rowOffset) {

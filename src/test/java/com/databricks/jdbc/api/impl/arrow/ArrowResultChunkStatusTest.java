@@ -119,7 +119,8 @@ public class ArrowResultChunkStatusTest {
         DatabricksParsingException.class,
         () -> chunk.downloadData(failing, CompressionCodec.LZ4_FRAME, 0.0));
     assertEquals(ChunkStatus.DOWNLOAD_FAILED, chunk.getStatus());
-    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
+    // Only the first batch, published to the reader before the failure, is still held.
+    assertEquals(1, chunk.getRecordBatchCountInChunk());
 
     // Retry the way ChunkDownloadTask does.
     chunk.setStatus(ChunkStatus.DOWNLOAD_RETRY);
@@ -129,7 +130,10 @@ public class ArrowResultChunkStatusTest {
         0.0);
     assertEquals(ChunkStatus.PROCESSING_SUCCEEDED, chunk.getStatus());
     assertEquals(80_000, rowCount(chunk));
+    // Closing the allocator fails if a batch of the failed attempt or the re-read first batch
+    // leaked.
     assertTrue(chunk.releaseChunk());
+    assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
   }
 
   @Test
@@ -273,6 +277,8 @@ public class ArrowResultChunkStatusTest {
     assertInstanceOf(InterruptedIOException.class, failure.get());
     assertNull(chunk.errorMessage);
     assertEquals(ChunkStatus.DOWNLOAD_FAILED, chunk.getStatus());
+    // The first batch was published before the interrupt; releasing the chunk frees it.
+    assertTrue(chunk.releaseChunk());
     assertEquals(0, chunk.rootAllocator.getAllocatedMemory());
   }
 

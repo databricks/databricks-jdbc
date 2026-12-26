@@ -56,8 +56,10 @@ class ArrowResultChunkIteratorTest {
       long total = Arrays.stream(layout).sum();
       for (long numRows : new long[] {0, 1, total - 1, total, total + 1, total + 5}) {
         if (numRows >= 0) {
-          assertSameSteps(layout, numRows, false);
-          assertSameSteps(layout, numRows, true);
+          for (boolean firstBatchEarly : new boolean[] {false, true}) {
+            assertSameSteps(layout, numRows, false, firstBatchEarly);
+            assertSameSteps(layout, numRows, true, firstBatchEarly);
+          }
         }
       }
     }
@@ -73,7 +75,9 @@ class ArrowResultChunkIteratorTest {
       }
       long total = Arrays.stream(layout).sum();
       long numRows = random.nextInt((int) total + 4);
-      assertSameSteps(layout, numRows, random.nextBoolean());
+      boolean skipHasNext = random.nextBoolean();
+      assertSameSteps(layout, numRows, skipHasNext, false);
+      assertSameSteps(layout, numRows, skipHasNext, true);
     }
   }
 
@@ -90,14 +94,46 @@ class ArrowResultChunkIteratorTest {
   }
 
   /**
-   * Walks both iterators until they are exhausted, checking hasNextRow(), nextRow() and the current
-   * row at every step. With {@code skipHasNext}, nextRow() is called without a preceding
-   * hasNextRow(), as {@link ArrowResult#next()} does.
+   * Walks both iterators until they are exhausted, checking hasNextRow(), the next row as {@link
+   * ArrowResult#next()} moves to it, and the current row at every step. With {@code skipHasNext},
+   * the next row is taken without a preceding hasNextRow(), as {@link ArrowResult#next()} does.
+   * With {@code firstBatchEarly}, the iterator is opened when only the first batch is published and
+   * the rest of the chunk completes before it is read.
    */
-  private void assertSameSteps(int[] layout, long numRows, boolean skipHasNext) throws Exception {
-    String ctx = Arrays.toString(layout) + " numRows=" + numRows + " skipHasNext=" + skipHasNext;
-    ArrowResultChunk chunk = chunk(layout, numRows);
-    ArrowResultChunkIterator actual = chunk.getChunkIterator();
+  private void assertSameSteps(
+      int[] layout, long numRows, boolean skipHasNext, boolean firstBatchEarly) throws Exception {
+    String ctx =
+        Arrays.toString(layout)
+            + " numRows="
+            + numRows
+            + " skipHasNext="
+            + skipHasNext
+            + " firstBatchEarly="
+            + firstBatchEarly;
+    ArrowResultChunk chunk;
+    ArrowResultChunkIterator actual;
+    if (firstBatchEarly) {
+      chunk =
+          ArrowResultChunk.builder()
+              .withStatementId(TEST_STATEMENT_ID)
+              .withChunkInfo(
+                  new BaseChunkInfo().setChunkIndex(0L).setRowOffset(0L).setRowCount(numRows))
+              .withChunkStatus(ChunkStatus.URL_FETCHED)
+              .build();
+      List<List<ValueVector>> batches = batches(layout);
+      boolean published = !batches.isEmpty() && chunk.offerFirstBatch(batches.get(0), null);
+      // As in ArrowResult, the iterator is opened once the first rows are ready.
+      ArrowResultChunkIterator early = published ? chunk.getChunkIterator() : null;
+      chunk.setStatus(ChunkStatus.DOWNLOAD_SUCCEEDED);
+      chunk.setArrowData(
+          new AbstractArrowResultChunk.ArrowData(
+              published ? batches.subList(1, batches.size()) : batches, null, 0L));
+      chunk.getChunkReadyFuture().complete(null);
+      actual = early != null ? early : chunk.getChunkIterator();
+    } else {
+      chunk = chunk(layout, numRows);
+      actual = chunk.getChunkIterator();
+    }
     PreviousIterator expected = new PreviousIterator(chunk);
     for (int step = 0; step < numRows + 3; step++) {
       if (!skipHasNext) {
@@ -108,17 +144,17 @@ class ArrowResultChunkIteratorTest {
         expectedNext = expected.nextRow();
       } catch (IndexOutOfBoundsException e) {
         // The previous algorithm runs past trailing empty batches when the chunk claims more rows.
-        assertThrows(IndexOutOfBoundsException.class, actual::nextRow, ctx);
+        assertThrows(IndexOutOfBoundsException.class, actual::nextRowAwaitingChunk, ctx);
         return;
       }
-      assertEquals(expectedNext, actual.nextRow(), ctx + " step " + step);
+      assertEquals(expectedNext, actual.nextRowAwaitingChunk(), ctx + " step " + step);
       if (expectedNext) {
         assertEquals(expected.currentValue(), valueAt(actual), ctx + " step " + step);
       }
       assertEquals(expected.hasNextRow(), actual.hasNextRow(), ctx + " step " + step);
     }
     assertFalse(actual.hasNextRow(), ctx);
-    assertFalse(actual.nextRow(), ctx);
+    assertFalse(actual.nextRowAwaitingChunk(), ctx);
   }
 
   /** One INT column; row r of batch b holds {@code b * 1000 + r}. */
@@ -130,6 +166,11 @@ class ArrowResultChunkIteratorTest {
                 new BaseChunkInfo().setChunkIndex(0L).setRowOffset(0L).setRowCount(numRows))
             .withChunkStatus(ChunkStatus.PROCESSING_SUCCEEDED)
             .build();
+    chunk.recordBatchList = batches(layout);
+    return chunk;
+  }
+
+  private List<List<ValueVector>> batches(int[] layout) {
     List<List<ValueVector>> batches = new ArrayList<>();
     for (int b = 0; b < layout.length; b++) {
       IntVector vector = new IntVector("c", allocator);
@@ -141,8 +182,7 @@ class ArrowResultChunkIteratorTest {
       vectors.add(vector);
       batches.add(List.of(vector));
     }
-    chunk.recordBatchList = batches;
-    return chunk;
+    return batches;
   }
 
   private static Object valueAt(ArrowResultChunkIterator iterator) throws Exception {
