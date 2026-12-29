@@ -101,11 +101,6 @@
       <version>${commons-io.version}</version>
     </dependency>
     <dependency>
-      <groupId>com.google.code.findbugs</groupId>
-      <artifactId>annotations</artifactId>
-      <version>${google.findbugs.annotations.version}</version>
-    </dependency>
-    <dependency>
       <groupId>com.google.guava</groupId>
       <artifactId>guava</artifactId>
       <version>${google.guava.version}</version>
@@ -202,6 +197,7 @@
       <groupId>jakarta.annotation</groupId>
       <artifactId>jakarta.annotation-api</artifactId>
       <version>${annotation.version}</version>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.wiremock</groupId>
