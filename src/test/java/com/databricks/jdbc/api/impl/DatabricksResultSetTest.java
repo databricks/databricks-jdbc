@@ -4,7 +4,9 @@ import static com.databricks.jdbc.api.impl.DatabricksResultSet.AFFECTED_ROWS_COU
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.VARIANT;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -27,6 +29,7 @@ import com.databricks.jdbc.api.internal.IDatabricksStatementInternal;
 import com.databricks.jdbc.common.StatementType;
 import com.databricks.jdbc.common.util.DatabricksThreadContextHolder;
 import com.databricks.jdbc.common.util.JsonUtil;
+import com.databricks.jdbc.dbclient.IDatabricksClient;
 import com.databricks.jdbc.dbclient.impl.common.StatementId;
 import com.databricks.jdbc.exception.DatabricksSQLException;
 import com.databricks.jdbc.exception.DatabricksSQLFeatureNotSupportedException;
@@ -99,6 +102,56 @@ public class DatabricksResultSetTest {
   @AfterEach
   void tearDown() {
     TelemetryCollectorManager.getInstance().clear();
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = StatementState.class,
+      names = {"SUCCEEDED", "CLOSED"})
+  void metadataResultClosesOnlyOpenSeaStatement(StatementState state) throws Exception {
+    IDatabricksClient client = mock(IDatabricksClient.class);
+    IDatabricksSession metadataSession = mock(IDatabricksSession.class);
+    IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
+    when(metadataSession.getConnectionContext()).thenReturn(context);
+    when(metadataSession.getDatabricksClient()).thenReturn(client);
+    DatabricksResultSet result =
+        new DatabricksResultSet(
+            new StatementStatus().setState(state),
+            STATEMENT_ID,
+            null,
+            null,
+            StatementType.METADATA,
+            metadataSession,
+            null);
+
+    result.close();
+    result.close();
+
+    verify(client, times(state == StatementState.CLOSED ? 0 : 1))
+        .closeStatement(same(STATEMENT_ID));
+  }
+
+  @Test
+  void metadataResultClosesLocallyWhenServerCloseFails() throws Exception {
+    IDatabricksClient client = mock(IDatabricksClient.class);
+    IDatabricksSession metadataSession = mock(IDatabricksSession.class);
+    IDatabricksConnectionContext context = mock(IDatabricksConnectionContext.class);
+    when(metadataSession.getConnectionContext()).thenReturn(context);
+    when(metadataSession.getDatabricksClient()).thenReturn(client);
+    doThrow(new IllegalStateException("unavailable")).when(client).closeStatement(STATEMENT_ID);
+    DatabricksResultSet result =
+        new DatabricksResultSet(
+            new StatementStatus().setState(StatementState.SUCCEEDED),
+            STATEMENT_ID,
+            null,
+            null,
+            StatementType.METADATA,
+            metadataSession,
+            null);
+
+    result.close();
+
+    assertTrue(result.isClosed());
   }
 
   private DatabricksResultSet getResultSet(
