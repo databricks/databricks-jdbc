@@ -10,6 +10,7 @@
 - Removed unused Findbugs annotations dependency and scoped `jakarta.annotation-api` to `provided`.
 
 ### Fixed
+- Close SEA metadata statements after materializing results when the server has not already closed them.
 
 ---
 *Note: When making changes, please add your change under the appropriate section

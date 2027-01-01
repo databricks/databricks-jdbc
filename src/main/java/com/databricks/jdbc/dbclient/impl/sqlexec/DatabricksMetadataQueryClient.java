@@ -77,8 +77,10 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
     CommandBuilder commandBuilder = new CommandBuilder(session);
     String SQL = commandBuilder.getSQLString(CommandName.LIST_CATALOGS);
     LOGGER.debug("SQL command to fetch catalogs: {}", SQL);
-    return metadataResultSetBuilder.getCatalogsResult(
-        getResultSet(SQL, session, MetadataOperationType.GET_CATALOGS));
+    try (DatabricksResultSet result =
+        getResultSet(SQL, session, MetadataOperationType.GET_CATALOGS)) {
+      return metadataResultSetBuilder.getCatalogsResult(result);
+    }
   }
 
   @Override
@@ -113,9 +115,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
     // of "comparator_tests").
     String resultCatalog =
         catalog != null ? WildcardUtil.stripJdbcEscapes(catalog).toLowerCase() : null;
-    try {
-      return metadataResultSetBuilder.getSchemasResult(
-          getResultSet(SQL, session, MetadataOperationType.GET_SCHEMAS), resultCatalog);
+    try (DatabricksResultSet result =
+        getResultSet(SQL, session, MetadataOperationType.GET_SCHEMAS)) {
+      return metadataResultSetBuilder.getSchemasResult(result, resultCatalog);
     } catch (SQLException e) {
       if (catalog == null && PARSE_SYNTAX_ERROR_SQL_STATE.equals(e.getSQLState())) {
         // This is a fallback for the case where the SQL command fails with "syntax error at or near
@@ -166,8 +168,8 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
     String SQL = commandBuilder.getSQLString(CommandName.LIST_TABLES);
     LOGGER.debug("SQL command to fetch tables: {}", SQL);
     LOGGER.debug(String.format("SQL command to fetch tables: {%s}", SQL));
-    try {
-      DatabricksResultSet resultSet = getResultSet(SQL, session, MetadataOperationType.GET_TABLES);
+    try (DatabricksResultSet resultSet =
+        getResultSet(SQL, session, MetadataOperationType.GET_TABLES)) {
       String[] resultTableTypes =
           resultSet.isThriftNativeMetadataResult() ? tableTypes : validatedTableTypes;
       return metadataResultSetBuilder.getTablesResult(
@@ -217,9 +219,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
             .setColumnPattern(columnNamePattern);
     String SQL = commandBuilder.getSQLString(CommandName.LIST_COLUMNS);
     LOGGER.debug("SQL command to fetch columns: {}", SQL);
-    try {
-      return metadataResultSetBuilder.getColumnsResult(
-          getResultSet(SQL, session, MetadataOperationType.GET_COLUMNS));
+    try (DatabricksResultSet result =
+        getResultSet(SQL, session, MetadataOperationType.GET_COLUMNS)) {
+      return metadataResultSetBuilder.getColumnsResult(result);
     } catch (SQLException e) {
       if (catalog == null && PARSE_SYNTAX_ERROR_SQL_STATE.equals(e.getSQLState())) {
         // Fallback for older DBR versions that don't support "SHOW COLUMNS IN ALL CATALOGS":
@@ -277,9 +279,8 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
             .setFunctionPattern(functionNamePattern);
     String SQL = commandBuilder.getSQLString(CommandName.LIST_FUNCTIONS);
     LOGGER.debug("SQL command to fetch functions: {}", SQL);
-    try {
-      DatabricksResultSet resultSet =
-          getResultSet(SQL, session, MetadataOperationType.GET_FUNCTIONS);
+    try (DatabricksResultSet resultSet =
+        getResultSet(SQL, session, MetadataOperationType.GET_FUNCTIONS)) {
       return metadataResultSetBuilder.getFunctionsResult(
           resultSet, resultSet.isThriftNativeMetadataResult() ? requestedCatalog : catalog);
     } catch (SQLException e) {
@@ -309,8 +310,10 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
         CommandConstants.buildProceduresSQL(
             catalog, schemaNamePattern, procedureNamePattern, params);
     LOGGER.debug("SQL command to fetch procedures: {}", SQL);
-    return metadataResultSetBuilder.getProceduresResult(
-        getResultSet(SQL, params, session, MetadataOperationType.GET_PROCEDURES));
+    try (DatabricksResultSet result =
+        getResultSet(SQL, params, session, MetadataOperationType.GET_PROCEDURES)) {
+      return metadataResultSetBuilder.getProceduresResult(result);
+    }
   }
 
   @Override
@@ -332,8 +335,10 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
         CommandConstants.buildProcedureColumnsSQL(
             catalog, schemaNamePattern, procedureNamePattern, columnNamePattern, params);
     LOGGER.debug("SQL command to fetch procedure columns: {}", SQL);
-    return metadataResultSetBuilder.getProcedureColumnsResult(
-        getResultSet(SQL, params, session, MetadataOperationType.GET_PROCEDURE_COLUMNS));
+    try (DatabricksResultSet result =
+        getResultSet(SQL, params, session, MetadataOperationType.GET_PROCEDURE_COLUMNS)) {
+      return metadataResultSetBuilder.getProcedureColumnsResult(result);
+    }
   }
 
   @Override
@@ -358,9 +363,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
             .setTable(resolvedTable);
     String SQL = commandBuilder.getSQLString(CommandName.LIST_PRIMARY_KEYS);
     LOGGER.debug("SQL command to fetch primary keys: {}", SQL);
-    try {
-      return metadataResultSetBuilder.getPrimaryKeysResult(
-          getResultSet(SQL, session, MetadataOperationType.GET_PRIMARY_KEYS));
+    try (DatabricksResultSet result =
+        getResultSet(SQL, session, MetadataOperationType.GET_PRIMARY_KEYS)) {
+      return metadataResultSetBuilder.getPrimaryKeysResult(result);
     } catch (SQLException e) {
       if (isObjectNotFoundException(e)) {
         LOGGER.debug("Object not found for getPrimaryKeys, returning empty result");
@@ -393,9 +398,9 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
             .setSchema(resolvedSchema)
             .setTable(resolvedTable);
     String SQL = commandBuilder.getSQLString(CommandName.LIST_FOREIGN_KEYS);
-    try {
-      return metadataResultSetBuilder.getImportedKeysResult(
-          getResultSet(SQL, session, MetadataOperationType.GET_CROSS_REFERENCE));
+    try (DatabricksResultSet result =
+        getResultSet(SQL, session, MetadataOperationType.GET_CROSS_REFERENCE)) {
+      return metadataResultSetBuilder.getImportedKeysResult(result);
     } catch (SQLException e) {
       if (PARSE_SYNTAX_ERROR_SQL_STATE.equals(e.getSQLState()) || isObjectNotFoundException(e)) {
         LOGGER.debug(
@@ -477,12 +482,10 @@ public class DatabricksMetadataQueryClient implements IDatabricksMetadataClient 
             .setSchema(resolvedForeignSchema)
             .setTable(resolvedForeignTable);
     String SQL = commandBuilder.getSQLString(CommandName.LIST_FOREIGN_KEYS);
-    try {
+    try (DatabricksResultSet result =
+        getResultSet(SQL, session, MetadataOperationType.GET_CROSS_REFERENCE)) {
       return metadataResultSetBuilder.getCrossReferenceKeysResult(
-          getResultSet(SQL, session, MetadataOperationType.GET_CROSS_REFERENCE),
-          resolvedParentCatalog,
-          resolvedParentSchema,
-          resolvedParentTable);
+          result, resolvedParentCatalog, resolvedParentSchema, resolvedParentTable);
     } catch (SQLException e) {
       if (PARSE_SYNTAX_ERROR_SQL_STATE.equals(e.getSQLState()) || isObjectNotFoundException(e)) {
         LOGGER.debug(

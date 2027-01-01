@@ -4,6 +4,7 @@ import static com.databricks.jdbc.common.DatabricksJdbcConstants.EMPTY_STRING;
 import static com.databricks.jdbc.common.util.DatabricksThriftUtil.getArrowMetadata;
 import static com.databricks.jdbc.common.util.DatabricksTypeUtil.*;
 
+import com.databricks.jdbc.api.ExecutionState;
 import com.databricks.jdbc.api.IDatabricksResultSet;
 import com.databricks.jdbc.api.IExecutionStatus;
 import com.databricks.jdbc.api.impl.arrow.ArrowResult;
@@ -74,6 +75,8 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
   private final DatabricksResultSetMetaData resultSetMetaData;
   private final StatementType statementType;
   private final IDatabricksStatementInternal parentStatement;
+  // Parentless SEA metadata results own their server operation.
+  private IDatabricksClient metadataClient;
   private Long updateCount;
   private boolean isClosed;
   private SQLWarning warnings = null;
@@ -174,6 +177,9 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     this.statementType = statementType;
     this.updateCount = null;
     this.parentStatement = parentStatement;
+    if (parentStatement == null && statementType == StatementType.METADATA) {
+      this.metadataClient = session.getDatabricksClient();
+    }
     this.cachedTelemetryCollector = resolveTelemetryCollector(parentStatement);
     this.maxRowsLimit = resolveMaxRowsLimit(parentStatement);
     this.isClosed = false;
@@ -475,10 +481,21 @@ public class DatabricksResultSet implements IDatabricksResultSet, IDatabricksRes
     }
   }
 
-  /** Proactively closes the server-side operation via the parent statement. */
+  /** Proactively closes the server-side operation. */
   private void closeServerOperation() {
     if (parentStatement != null) {
       parentStatement.closeServerOperation();
+    } else if (metadataClient != null
+        && statementId != null
+        && executionStatus.getExecutionState() != ExecutionState.CLOSED) {
+      try {
+        metadataClient.closeStatement(statementId);
+      } catch (SQLException | RuntimeException e) {
+        LOGGER.warn(
+            "Failed to close metadata statement {} ({})",
+            StatementId.loggableStatementId(statementId),
+            e.getClass().getSimpleName());
+      }
     }
   }
 

@@ -202,6 +202,26 @@ public class DatabricksMetadataQueryClientTest {
     assertEquals(actualResult.getStatementStatus().getState(), StatementState.SUCCEEDED);
     assertEquals(actualResult.getStatementId(), GET_CATALOGS_STATEMENT_ID);
     assertEquals(((DatabricksResultSetMetaData) actualResult.getMetaData()).getTotalRows(), 2);
+    verify(mockedCatalogResultSet).close();
+  }
+
+  @Test
+  void listCatalogsClosesSourceWhenReadingFails() throws SQLException {
+    when(session.getComputeResource()).thenReturn(mockedComputeResource);
+    when(mockClient.executeStatement(
+            eq("SHOW CATALOGS"),
+            eq(mockedComputeResource),
+            any(),
+            eq(StatementType.METADATA),
+            eq(session),
+            any(),
+            eq(MetadataOperationType.GET_CATALOGS)))
+        .thenReturn(mockedCatalogResultSet);
+    when(mockedCatalogResultSet.next()).thenThrow(new SQLException("read failed"));
+    DatabricksMetadataQueryClient metadataClient = new DatabricksMetadataQueryClient(mockClient);
+
+    assertThrows(SQLException.class, () -> metadataClient.listCatalogs(session));
+    verify(mockedCatalogResultSet).close();
   }
 
   @Test
