@@ -505,6 +505,31 @@ public class DatabricksStatementTest {
   }
 
   @Test
+  public void testGetMaxRowsClampsLargeValue() throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+    DatabricksConnection connection = new DatabricksConnection(connectionContext, client);
+    DatabricksStatement statement = new DatabricksStatement(connection);
+    // 2^32 + 500 would wrap to 500 if narrowed to int.
+    statement.setLargeMaxRows(4294967796L);
+    assertEquals(4294967796L, statement.getLargeMaxRows());
+    assertEquals(Integer.MAX_VALUE, statement.getMaxRows());
+  }
+
+  @Test
+  public void testSetFetchSizeIsNoOpWithWarning() throws Exception {
+    IDatabricksConnectionContext connectionContext =
+        DatabricksConnectionContext.parse(JDBC_URL, new Properties());
+    DatabricksConnection connection = new DatabricksConnection(connectionContext, client);
+    DatabricksStatement statement = new DatabricksStatement(connection);
+    statement.setFetchSize(1000);
+    assertEquals(0, statement.getFetchSize());
+    assertEquals(
+        "As FetchSize is not supported in the Databricks JDBC, ignoring it",
+        statement.getWarnings().getMessage());
+  }
+
+  @Test
   public void testEnquoteLiteral() throws Exception {
     DatabricksConnection connection = getTestConnection();
     DatabricksStatement stmt = new DatabricksStatement(connection);
